@@ -10,4 +10,5 @@ return [
     Nowo\UiKitBundle\NowoUiKitBundle::class => ['all' => true],
     Nowo\HotReloadBundle\NowoHotReloadBundle::class => ['dev' => true, 'test' => true],
     Nowo\TwigInspectorBundle\NowoTwigInspectorBundle::class => ['dev' => true, 'test' => true],
+    Nowo\FormKitBundle\NowoFormKitBundle::class => ['all' => true],
 ];

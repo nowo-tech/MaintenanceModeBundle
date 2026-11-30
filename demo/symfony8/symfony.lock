@@ -1,9 +1,21 @@
 {
-    "nowo-tech/maintenance-mode-bundle": {
-        "version": "dev-main"
+    "doctrine/deprecations": {
+        "version": "1.2",
+        "recipe": {
+            "repo": "github.com/symfony/recipes",
+            "branch": "main",
+            "version": "1.0",
+            "ref": "fdd756167454623e21f1d769c5b814b243782a67"
+        }
+    },
+    "nowo-tech/form-kit-bundle": {
+        "version": "v2.25.2"
     },
     "nowo-tech/hot-reload-bundle": {
         "version": "v1.3.2"
+    },
+    "nowo-tech/maintenance-mode-bundle": {
+        "version": "dev-main"
     },
     "nowo-tech/twig-inspector-bundle": {
         "version": "v1.0.40"
@@ -120,6 +132,18 @@
             "config/routes.yaml"
         ]
     },
+    "symfony/security-csrf": {
+        "version": "8.2",
+        "recipe": {
+            "repo": "github.com/symfony/recipes",
+            "branch": "main",
+            "version": "8.2",
+            "ref": "939ab3e95126f02c1d7a481abf72c40f810ea1cb"
+        },
+        "files": [
+            "config/packages/csrf_protection.yaml"
+        ]
+    },
     "symfony/translation": {
         "version": "8.1",
         "recipe": {
@@ -144,6 +168,18 @@
         "files": [
             "config/packages/twig.yaml",
             "templates/base.html.twig"
+        ]
+    },
+    "symfony/validator": {
+        "version": "8.2",
+        "recipe": {
+            "repo": "github.com/symfony/recipes",
+            "branch": "main",
+            "version": "8.2",
+            "ref": "06ad4500705d987fa871ffb4ad04cea68870371e"
+        },
+        "files": [
+            "config/packages/validator.yaml"
         ]
     },
     "symfony/web-profiler-bundle": {
