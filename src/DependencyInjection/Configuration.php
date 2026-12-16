@@ -18,6 +18,7 @@ use function implode;
 use function is_array;
 use function is_bool;
 use function is_string;
+use function preg_match;
 use function sprintf;
 
 /**
@@ -25,6 +26,15 @@ use function sprintf;
  */
 final class Configuration implements ConfigurationInterface
 {
+    public const BACKEND_FILESYSTEM = 'filesystem';
+
+    public const BACKEND_DOCTRINE = 'doctrine';
+
+    public const BACKENDS = [self::BACKEND_FILESYSTEM, self::BACKEND_DOCTRINE];
+
+    /** Longest `storage.state_cache.ttl` (seconds): the delay before every host sees a maintenance change. */
+    public const STATE_CACHE_MAX_TTL = 5;
+
     public const ALIAS = 'nowo_maintenance_mode';
 
     /** Default panel URL prefix (web_ui.path_prefix). */
@@ -350,6 +360,46 @@ final class Configuration implements ConfigurationInterface
                         ->scalarNode('history_storage')
                             ->info('Override service id / FQCN for MaintenanceHistoryStorageInterface.')
                             ->defaultNull()
+                        ->end()
+                        ->enumNode('backend')
+                            ->info('Since 1.19.0. filesystem = state_file / history_file (one host); doctrine = database tables through Doctrine DBAL, shared by several hosts or pods. state_storage / history_storage still win when set.')
+                            ->values(self::BACKENDS)
+                            ->defaultValue(self::BACKEND_FILESYSTEM)
+                        ->end()
+                        ->arrayNode('doctrine')
+                            ->info('Since 1.19.0. The doctrine backend.')
+                            ->addDefaultsIfNotSet()
+                            ->children()
+                                ->scalarNode('connection')
+                                    ->info('DBAL connection name (service doctrine.dbal.<name>_connection).')
+                                    ->defaultValue('default')
+                                    ->cannotBeEmpty()
+                                ->end()
+                                ->scalarNode('table_prefix')
+                                    ->info('Prefix of the tables maintenance_mode_state and maintenance_mode_history (letters, digits, _; at most 32).')
+                                    ->defaultValue('')
+                                    ->validate()
+                                        ->ifTrue(static fn (mixed $value): bool => !is_string($value) || preg_match('/^[A-Za-z0-9_]{0,32}$/', $value) !== 1)
+                                        ->thenInvalid('storage.doctrine.table_prefix must hold at most 32 letters, digits or underscores, got %s.')
+                                    ->end()
+                                ->end()
+                            ->end()
+                        ->end()
+                        ->arrayNode('state_cache')
+                            ->info('Since 1.19.0. How long the request listener reuses the state it read: a change saved on one host reaches every host within ttl seconds.')
+                            ->addDefaultsIfNotSet()
+                            ->children()
+                                ->integerNode('ttl')
+                                    ->info('Seconds, 0 (read on every request) to 5. null = 5 with the doctrine backend, 0 with filesystem.')
+                                    ->defaultNull()
+                                    ->min(0)
+                                    ->max(self::STATE_CACHE_MAX_TTL)
+                                ->end()
+                                ->scalarNode('pool')
+                                    ->info('PSR-6 cache pool service id (e.g. cache.redis). null = a memo per worker process.')
+                                    ->defaultNull()
+                                ->end()
+                            ->end()
                         ->end()
                         ->enumNode('on_error')
                             ->info('What the request listener does when MaintenanceStateStorageInterface::load() throws (logged at most once a minute): fail_closed = serve the maintenance page (503, default_message); fail_open = serve the live site as if maintenance were off (only for a state storage independent of the app database); rethrow = let the exception through (1.15: every request is a 500).')

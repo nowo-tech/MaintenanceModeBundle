@@ -28,14 +28,24 @@ final class MaintenanceTestKernel extends Kernel
      * @param bool $importBundleRoutes whether the host imports the bundle routes.yaml (the Symfony default
      *                                 `routing.controllers` resource is always imported)
      * @param (Closure(ContainerConfigurator): void)|null $configureHost registers host services (e.g. port adapters)
+     * @param string $pod container class suffix of a second kernel in the same process
      */
     public function __construct(
         private readonly string $dir,
         private readonly array $bundleConfig = [],
         private readonly bool $importBundleRoutes = true,
         private readonly ?Closure $configureHost = null,
+        private readonly string $pod = '',
     ) {
         parent::__construct('test', false);
+    }
+
+    /**
+     * Letters only: two kernels of one process (two "pods") compile two container classes.
+     */
+    protected function getContainerClass(): string
+    {
+        return parent::getContainerClass() . $this->pod;
     }
 
     public function registerBundles(): iterable

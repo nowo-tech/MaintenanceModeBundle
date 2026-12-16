@@ -9,6 +9,7 @@ use Nowo\MaintenanceModeBundle\Attribute\ExcludeFromMaintenance;
 use Nowo\MaintenanceModeBundle\Exclusion\MaintenanceExclusionMatcher;
 use Nowo\MaintenanceModeBundle\Model\MaintenanceState;
 use Nowo\MaintenanceModeBundle\Service\MaintenanceManagerInterface;
+use Nowo\MaintenanceModeBundle\Storage\MaintenanceStateStorageInterface;
 use Nowo\MaintenanceModeBundle\View\MaintenancePages;
 use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
@@ -73,6 +74,8 @@ final class MaintenanceRequestSubscriber
      * @param string $onStorageError What to do when the state storage throws (see the ON_ERROR_* constants)
      * @param LoggerInterface|null $logger Receives the storage failure (error level, at most once per ERROR_LOG_INTERVAL)
      * @param string|null $defaultMessage Message of the fail_closed page (`default_message`)
+     * @param MaintenanceStateStorageInterface|null $stateReader Cached state read (`storage.state_cache`, since 1.19.0);
+     *                                                           null = the manager's getState() on every request
      */
     public function __construct(
         private readonly bool $enabled,
@@ -91,6 +94,7 @@ final class MaintenanceRequestSubscriber
         private readonly string $onStorageError = self::ON_ERROR_FAIL_CLOSED,
         private readonly ?LoggerInterface $logger = null,
         private readonly ?string $defaultMessage = null,
+        private readonly ?MaintenanceStateStorageInterface $stateReader = null,
     ) {
     }
 
@@ -163,7 +167,7 @@ final class MaintenanceRequestSubscriber
     private function loadState(): ?MaintenanceState
     {
         try {
-            return $this->manager->getState();
+            return $this->stateReader instanceof MaintenanceStateStorageInterface ? $this->stateReader->load() : $this->manager->getState();
         } catch (Throwable $e) {
             if ($this->onStorageError === self::ON_ERROR_RETHROW) {
                 throw $e;

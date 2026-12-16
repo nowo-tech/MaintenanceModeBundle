@@ -156,4 +156,28 @@ final class ConfigurationTest extends TestCase
         self::assertSame('$2y$10$example', $config['security']['password_hash']);
         self::assertSame('secret', $config['security']['bypass_token']);
     }
+
+    public function testStorageBackendDefaultsKeepTheFiles(): void
+    {
+        $config = (new Processor())->processConfiguration(new Configuration(), [[]]);
+
+        self::assertSame('filesystem', $config['storage']['backend']);
+        self::assertSame(['connection' => 'default', 'table_prefix' => ''], $config['storage']['doctrine']);
+        self::assertSame(['ttl' => null, 'pool' => null], $config['storage']['state_cache']);
+    }
+
+    public function testStateCacheTtlIsAtMostFiveSeconds(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        (new Processor())->processConfiguration(new Configuration(), [['storage' => ['state_cache' => ['ttl' => 6]]]]);
+    }
+
+    public function testTablePrefixIsValidated(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        $this->expectExceptionMessage('table_prefix');
+
+        (new Processor())->processConfiguration(new Configuration(), [['storage' => ['doctrine' => ['table_prefix' => 'bad-prefix']]]]);
+    }
 }

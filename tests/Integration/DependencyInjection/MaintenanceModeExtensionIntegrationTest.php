@@ -11,6 +11,12 @@ use Nowo\MaintenanceModeBundle\DependencyInjection\Compiler\AccessPortsPass;
 use Nowo\MaintenanceModeBundle\DependencyInjection\MaintenanceModeExtension;
 use Nowo\MaintenanceModeBundle\EventSubscriber\MaintenanceRequestSubscriber;
 use Nowo\MaintenanceModeBundle\Exclusion\MaintenanceExclusionMatcher;
+use Nowo\MaintenanceModeBundle\Infrastructure\Cache\CachedMaintenanceStateStorage;
+use Nowo\MaintenanceModeBundle\Infrastructure\Console\CopyStorageToDatabaseCommand;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\DoctrineMaintenanceHistoryStorage;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\DoctrineMaintenanceStateStorage;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\MaintenanceModeSchema;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\MaintenanceModeSchemaListener;
 use Nowo\MaintenanceModeBundle\Panel\PanelView;
 use Nowo\MaintenanceModeBundle\Security\ActorResolverInterface;
 use Nowo\MaintenanceModeBundle\Security\AllowAllMaintenanceModeAccessChecker;
@@ -248,6 +254,52 @@ final class MaintenanceModeExtensionIntegrationTest extends TestCase
         self::assertSame('app.custom_history_storage', (string) $container->getAlias(MaintenanceHistoryStorageInterface::class));
         self::assertSame('app.custom_access_gate', (string) $container->getAlias(MaintenanceAccessGateInterface::class));
         self::assertSame('app.custom_access_gate', (string) $container->getAlias(MaintenancePanelAccessGateInterface::class));
+    }
+
+    public function testDoctrineBackendWiresTheTablesTheCacheAndTheCopyCommand(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.project_dir', sys_get_temp_dir());
+
+        (new MaintenanceModeExtension())->load([[
+            'panel'   => ['enabled' => false],
+            'storage' => [
+                'backend'     => 'doctrine',
+                'doctrine'    => ['connection' => 'maintenance', 'table_prefix' => 'app_'],
+                'state_cache' => ['pool' => 'cache.redis'],
+            ],
+        ]], $container);
+
+        self::assertSame(DoctrineMaintenanceStateStorage::class, (string) $container->getAlias(MaintenanceStateStorageInterface::class));
+        self::assertSame(DoctrineMaintenanceHistoryStorage::class, (string) $container->getAlias(MaintenanceHistoryStorageInterface::class));
+        self::assertSame('doctrine.dbal.maintenance_connection', (string) $container->getDefinition(DoctrineMaintenanceStateStorage::class)->getArgument(0));
+        self::assertSame(['app_'], $container->getDefinition(MaintenanceModeSchema::class)->getArguments());
+        self::assertSame([['event' => 'postGenerateSchema', 'connection' => 'maintenance']], $container->getDefinition(MaintenanceModeSchemaListener::class)->getTag('doctrine.event_listener'));
+        self::assertTrue($container->getDefinition(CopyStorageToDatabaseCommand::class)->hasTag('console.command'));
+
+        $cache = $container->getDefinition(CachedMaintenanceStateStorage::class);
+        self::assertSame(5, $cache->getArgument(2), 'The doctrine backend caches the state for 5 s by default.');
+        self::assertSame('cache.redis', (string) $cache->getArgument(3));
+        self::assertCount(3, $cache->getTag('kernel.event_listener'));
+        self::assertSame(CachedMaintenanceStateStorage::class, (string) $container->getDefinition(MaintenanceRequestSubscriber::class)->getArgument('$stateReader'));
+    }
+
+    public function testFilesystemBackendReadsTheStateOnEveryRequestUnlessATtlIsSet(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.project_dir', sys_get_temp_dir());
+        (new MaintenanceModeExtension())->load([['panel' => ['enabled' => false]]], $container);
+
+        self::assertFalse($container->hasDefinition(CachedMaintenanceStateStorage::class));
+        self::assertFalse($container->hasDefinition(DoctrineMaintenanceStateStorage::class));
+        self::assertNull($container->getDefinition(MaintenanceRequestSubscriber::class)->getArgument('$stateReader'));
+
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.project_dir', sys_get_temp_dir());
+        (new MaintenanceModeExtension())->load([['panel' => ['enabled' => false], 'storage' => ['state_cache' => ['ttl' => 2]]]], $container);
+
+        self::assertSame(2, $container->getDefinition(CachedMaintenanceStateStorage::class)->getArgument(2));
+        self::assertNull($container->getDefinition(CachedMaintenanceStateStorage::class)->getArgument(3));
     }
 
     public function testLoadConfiguresPasswordGateAndSubscriberPriority(): void

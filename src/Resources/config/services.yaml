@@ -8,6 +8,7 @@ services:
         resource: '../../*'
         exclude:
             - '../../DependencyInjection/'
+            - '../../Infrastructure/'
             - '../../Model/'
             - '../../Event/'
             - '../../Attribute/'
