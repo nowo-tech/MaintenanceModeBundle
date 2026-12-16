@@ -34,7 +34,7 @@ Demo: `demo/symfony8` (FrankenPHP) — `templates/base.html.twig` extends the Ui
 - **CLI** — `nowo:maintenance-mode:enable` (`--until`, `--message`, `--actor`), `nowo:maintenance-mode:disable`, `nowo:maintenance-mode:status`, `nowo:maintenance-mode:hash-password`.
 - **Events & Twig** — Domain events on state changes; `nowo_maintenance_is_enabled()` / `nowo_maintenance_state()`.
 - **Password gate** — Optional `password_hash` (bcrypt / argon2id); replaceable via `MaintenanceAccessGateInterface`.
-- **Pluggable storage** — Filesystem JSON/JSONL by default; swap for Doctrine or anything else via DI.
+- **Pluggable storage** — Filesystem JSON/JSONL by default; database tables through Doctrine DBAL with `storage.backend: doctrine` for several hosts or pods (state cache ≤ 5 s, idempotent copy command; see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#several-hosts-or-pods)); or anything else via DI.
 
 ## Installation
 

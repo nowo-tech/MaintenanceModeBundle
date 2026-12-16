@@ -13,6 +13,7 @@
 - [Programmatic API](#programmatic-api)
   - [Twig](#twig)
 - [Custom storage / access gate](#custom-storage--access-gate)
+- [Several hosts or pods](#several-hosts-or-pods)
 - [Standard Symfony host](#standard-symfony-host)
 - [DDD / hexagonal host](#ddd--hexagonal-host)
   - [Panel access gate and actor resolver ports](#panel-access-gate-and-actor-resolver-ports)
@@ -293,6 +294,33 @@ and applies `storage.on_error`:
   independent of the application's database (a separate Redis, a file).
 - `rethrow`: the exception goes through (1.15: a 500).
 
+## Several hosts or pods
+
+Since 1.19.0 the state and the history can live in the database (`storage.backend: doctrine`, see
+[CONFIGURATION.md](CONFIGURATION.md#several-hosts-or-pods)). To move an existing install:
+
+1. Install `doctrine/dbal` and `nowo-tech/transaction-doctrine`; set `storage.backend: doctrine`.
+2. Create the tables: `php bin/console doctrine:migrations:diff` then `doctrine:migrations:migrate` (with doctrine/orm),
+   or `--create-tables` in the next step.
+3. Copy the files once:
+
+   ```bash
+   php bin/console nowo:maintenance-mode:storage:copy-to-database [--create-tables]
+   ```
+
+   The state is copied only when the database has no state yet, the history only when the history table is empty (all
+   entries in one transaction). A second run copies nothing, so the command can run on every deploy.
+4. Remove the files once the database serves the state.
+
+Behaviour across pods:
+
+- Enabling maintenance on one pod (panel, CLI, `MaintenanceManagerInterface`) is served by that pod on its next request
+  and by every other pod within `storage.state_cache.ttl` seconds (at most 5; at once with a shared `pool`).
+- Writes are one transaction each through transaction-doctrine's runner. The state is one row, replaced by each save
+  (last write wins, as with the file); history entries are separate rows, so concurrent appends from several pods are
+  all kept.
+- Run `nowo:maintenance-mode:tick` on one pod.
+
 ## Standard Symfony host
 
 Zero config. Install the bundle, import its routes and you get: filesystem state and history, the default
@@ -491,7 +519,7 @@ What the manager expects from a host `MaintenanceStateStorageInterface`:
   `fail_closed` that leaves excluded routes and the panel (a visible 500 for the operator); with `fail_open`, a host
   layout that calls the helpers fails on served pages too.
 - `tick` runs on one node; concurrent ticks can record a transition twice.
-- State writes are load-modify-save with no optimistic locking (last write wins).
+- State writes are load-modify-save with no optimistic locking (last write wins), also with the Doctrine backend.
 
 ## Twig overrides
 

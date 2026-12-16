@@ -56,6 +56,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `storage.backend: doctrine`: maintenance state and history in database tables through Doctrine DBAL
+  (`maintenance_mode_state`, `maintenance_mode_history`), for several hosts or pods; the files stay the default.
+  Options `storage.doctrine.connection` and `storage.doctrine.table_prefix`; with doctrine/orm the tables appear in
+  `doctrine:migrations:diff`. Writes run in transaction-doctrine's runner; the host's entity manager is never touched.
+- `storage.state_cache.ttl` (0–5 s; 5 by default with the doctrine backend, 0 with files) and `storage.state_cache.pool`:
+  the request listener reuses the state it read for at most `ttl` seconds, so maintenance enabled on one pod reaches
+  every pod within that time (at once with a shared pool), and the pod that saved it on its next request. Holds in
+  FrankenPHP worker mode without the services resetter.
+- `nowo:maintenance-mode:storage:copy-to-database [--create-tables]`: one-off, idempotent copy of the state and history
+  files into the database.
+- CI: a "Databases" job runs the Doctrine backend tests on MySQL 8.4 (DBAL 3 and 4), MariaDB 11.4 and PostgreSQL 16.
+
+### Changed
+
+- Dependencies: Symfony 7.4 patch releases in the lock (clears the audit advisories of the previous lock).
+
 ## [1.18.3] - 2026-12-13
 
 ### Changed
