@@ -59,6 +59,8 @@ Worker demo: `demo/symfony8/docker/frankenphp/Caddyfile` declares a `worker` blo
 | `Service\MaintenanceManager` | yes | none; state is loaded from storage on each call | ✅ | ✅ |
 | `Storage\FilesystemMaintenanceStateStorage` | yes | none (`readonly` `$filePath`) | ✅ | ✅ |
 | `Storage\FilesystemMaintenanceHistoryStorage` | yes | none (`readonly` `$filePath`) | ✅ | ✅ |
+| `Infrastructure\Doctrine\DoctrineMaintenanceStateStorage` / `DoctrineMaintenanceHistoryStorage` (1.19.0) | yes | none (`final readonly`; DBAL statements per call, no entity manager) | ✅ | ✅ |
+| `Infrastructure\Cache\CachedMaintenanceStateStorage` (1.19.0, `storage.state_cache`) | yes | memo of the shared state and its expiry (at most `ttl` ≤ 5 s), and of a failed read (1 s); never request or user data; cleared by `reset()` and by the manager's change events | ✅ | ✅ (bounded by `ttl`) |
 | `Exclusion\MaintenanceExclusionMatcher` | yes | none (`readonly` lists) | ✅ | ✅ |
 | `Security\PasswordMaintenanceAccessGate` | yes | none; authorization flag lives in the user session | ✅ | ✅ |
 | `nowo_maintenance_mode.access_checker.default` (`ConfigurableMaintenanceModeAccessChecker`) / `.allow_all` | yes | none (`final readonly`) | ✅ | ✅ |
@@ -115,6 +117,7 @@ Rule 7: the bundle has no persistence layer and never clears, flushes or resets 
 - Enable or disable maintenance with `nowo:maintenance-mode:enable` / `disable` or the panel; running workers pick the change up on the next request. There is no need to restart FrankenPHP.
 - Custom `storage.state_storage`, `storage.history_storage`, `security.access_gate` or `security.access_checker` services must stay **stateless**, or implement `ResetInterface` and rely on scenario A. In particular, do not cache the `MaintenanceState` or a "granted" flag in a property: under scenario B it would be served to every following request and user.
 - Keep the state file on a local filesystem and rotate the history file if the panel is used heavily.
+- Several hosts or pods (1.19.0): `storage.backend: doctrine`. The worker that handled a change serves it at once; every other worker of every host within `storage.state_cache.ttl` seconds (at most 5), proven by `tests/Integration/SharedStorage/MaintenanceSharedStorageTest.php` (two kernels kept alive, no services resetter).
 
 ## Re-audit triggers
 

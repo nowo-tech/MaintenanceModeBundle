@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 1.19.0](#to-1190)
 - [To 1.18.3](#to-1183)
 - [To 1.18.2](#to-1182)
 - [To 1.18.1](#to-1181)
@@ -97,6 +98,27 @@
   - [After upgrading](#after-upgrading-1)
 
 ## Unreleased
+
+## To 1.19.0
+
+From **1.18.3**:
+
+```bash
+composer update nowo-tech/maintenance-mode-bundle
+```
+
+- Nothing changes by default: `storage.backend` stays `filesystem` and the request listener reads the state file on
+  every request (`storage.state_cache.ttl` resolves to `0`).
+- Several hosts or pods: set `storage.backend: doctrine`, install `doctrine/dbal` and `nowo-tech/transaction-doctrine`
+  (^1.10), create the tables (`doctrine:migrations:diff` with doctrine/orm) and run
+  `php bin/console nowo:maintenance-mode:storage:copy-to-database` once (idempotent). The listener then caches the
+  state for 5 s (`storage.state_cache.ttl`, 0–5). See [CONFIGURATION.md](CONFIGURATION.md#several-hosts-or-pods).
+- Composer refuses `nowo-tech/transaction-doctrine` below 1.10 and `doctrine/dbal` below 3.8.2 (`conflict`).
+- `storage.doctrine.table_prefix` accepts at most 24 characters, starting with a letter or underscore.
+- Optional `storage.history.max_age_days` (default `null`: keep every entry, as before).
+- Several apps sharing one cache pool for `storage.state_cache.pool`: give each a distinct `framework.cache.prefix_seed`.
+- `MaintenanceRequestSubscriber` has a new optional last constructor argument `$stateReader`; a host that builds it by
+  hand needs no change.
 
 ## To 1.18.3
 

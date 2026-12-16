@@ -43,12 +43,42 @@ Root alias: `nowo_maintenance_mode`.
 | `storage.state_file` | `%kernel.project_dir%/var/maintenance/state.json` | State JSON/YAML |
 | `storage.history_file` | `%kernel.project_dir%/var/maintenance/history.jsonl` | Append-only history |
 | `storage.state_storage` / `history_storage` | `null` | Override storage services |
+| `storage.backend` | `filesystem` | Since 1.19.0. `filesystem` = `state_file` / `history_file` (one host). `doctrine` = database tables through Doctrine DBAL, for several hosts or pods. `state_storage` / `history_storage` still win when set. See [Several hosts or pods](#several-hosts-or-pods) |
+| `storage.doctrine.connection` | `default` | Since 1.19.0. DBAL connection name (service `doctrine.dbal.<name>_connection`) of the `doctrine` backend |
+| `storage.doctrine.table_prefix` | `''` | Since 1.19.0. Prefix of the tables `maintenance_mode_state` and `maintenance_mode_history` (empty, or a letter or `_` followed by letters, digits or `_`; at most 24 characters) |
+| `storage.history.max_age_days` | `null` | Since 1.19.0. History entries older than this many days are deleted after each new entry (both backends; with `doctrine` a best-effort step after the entry committed, by the indexed `occurred_at`: a failed prune is logged, never fails the entry). `null` = keep every entry. Entries hold actor ids, which may be personal data |
+| `storage.state_cache.ttl` | `null` | Since 1.19.0. Seconds (0–5) the request listener reuses the state it read: a change reaches every worker within `ttl`; only the worker that handled the write serves it at once. A failed read is cached for 1 s. `null` = `5` with the `doctrine` backend, `0` (read on every request, the 1.18 behaviour) with `filesystem` |
+| `storage.state_cache.pool` | `null` | Since 1.19.0. PSR-6 pool service id for that cache (e.g. `cache.redis`). With a pool shared by every host, a change reaches all of them at once. The item key holds a hash of the connection name, the table prefix and the database identity (driver, host, port, database; never the credentials), or of the state file. Apps that share a pool should still set distinct `framework.cache.prefix_seed` values. `null` = a memo per worker process |
 | `storage.on_error` | `fail_closed` | When the state storage throws on a request: `fail_closed` serves the maintenance page (503, `default_message`); `fail_open` serves the live site as if maintenance were off — **only for a state storage independent of the application database**, it can expose the site during maintenance; `rethrow` lets the exception through (1.15: a 500). Logged at most once a minute per process |
 | `security.actor_resolver` | `null` | Service implementing `MaintenanceActorResolverInterface` (or the deprecated `ActorResolverInterface`), the actor recorded for panel writes. `null` = `panel`; `Nowo\MaintenanceModeBundle\Security\SecurityTokenActorResolver` = the logged-in user identifier |
 
 CSS framework, icon set, row-action display and every class / attribute / partial of the panel come from UiKit:
 `nowo_ui_kit.css_framework`, `nowo_ui_kit.theme` (once for every bundle) and, for exceptions,
 `nowo_ui_kit.theme.bundles.NowoMaintenanceModeBundle`. See [TEMPLATES.md](TEMPLATES.md).
+
+### Several hosts or pods
+
+The state and history files only reach the workers of one host. With several hosts, containers on different nodes or
+Kubernetes pods, store them in the database (since 1.19.0):
+
+```yaml
+# config/packages/nowo_maintenance_mode.yaml
+nowo_maintenance_mode:
+    storage:
+        backend: doctrine        # state and history in the database
+        doctrine:
+            connection: default
+        state_cache:
+            ttl: 5               # every pod is in maintenance at most 5 s after the change (0 = read every request)
+            # pool: cache.redis  # optional: a pool shared by every pod makes the change visible at once
+```
+
+- Requires `doctrine/dbal` and `nowo-tech/transaction-doctrine` (^1.10). With `doctrine/orm`,
+  `doctrine:migrations:diff` creates the two tables; without it, run the copy command with `--create-tables`.
+- Copy the existing files once: `php bin/console nowo:maintenance-mode:storage:copy-to-database` (idempotent, see
+  [USAGE.md](USAGE.md#several-hosts-or-pods)).
+- Only the request listener uses the cache. The panel, the CLI, the Twig helpers and every write read the database.
+- `storage.on_error` still applies: with the default `fail_closed`, a database outage serves the maintenance page.
 
 ### Deprecated keys (1.10, removed in 2.0)
 

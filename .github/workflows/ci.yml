@@ -255,6 +255,88 @@ jobs:
       - name: Check code style
         run: composer cs-check
 
+  # REQ-RUNTIME-003: the Doctrine backend (storage.backend: doctrine) against real servers, DBAL 3 and 4. Runs the
+  # "databases" group (storages, copy command, the two-kernel shared storage tests).
+  databases:
+    name: Databases (${{ matrix.db }}, DBAL ${{ matrix.dbal }})
+    needs: changes
+    # Light mode: skipped (a skipped matrix job is fine here: it is not a required context of the light gate).
+    if: ${{ !cancelled() && needs.changes.outputs.mode != 'light' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - db: mysql-8.4
+            image: mysql:8.4
+            port: 3306
+            dbal: '4'
+            url: 'mysql://root@127.0.0.1:3306/maintenance_mode?serverVersion=8.4.0&charset=utf8mb4'
+          - db: mysql-8.4
+            image: mysql:8.4
+            port: 3306
+            dbal: '3'
+            url: 'mysql://root@127.0.0.1:3306/maintenance_mode?serverVersion=8.4.0&charset=utf8mb4'
+          - db: mariadb-11.4
+            image: mariadb:11.4
+            port: 3306
+            dbal: '4'
+            url: 'mysql://root@127.0.0.1:3306/maintenance_mode?serverVersion=11.4.0-MariaDB&charset=utf8mb4'
+          - db: postgres-16
+            image: postgres:16
+            port: 5432
+            dbal: '4'
+            url: 'postgresql://postgres@127.0.0.1:5432/maintenance_mode?serverVersion=16&charset=utf8'
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: maintenance_mode
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: 'yes'
+          MARIADB_DATABASE: maintenance_mode
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: maintenance_mode
+        ports:
+          - 3306:3306
+          - 5432:5432
+    env:
+      MAINTENANCE_MODE_TEST_DATABASE_URL: ${{ matrix.url }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_mysql, pdo_pgsql, pdo_sqlite
+          coverage: none
+          tools: composer:v2
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: DBAL 3
+        if: matrix.dbal == '3'
+        run: |
+          composer require --dev 'doctrine/dbal:^3.8.2' --no-update --no-interaction
+          composer update doctrine/dbal doctrine/orm --with-all-dependencies --prefer-dist --no-progress --no-interaction
+          composer show doctrine/dbal
+
+      - name: Wait for the database
+        run: |
+          for i in $(seq 1 60); do
+            if php -r '$u = parse_url(getenv("MAINTENANCE_MODE_TEST_DATABASE_URL")); $d = str_starts_with($u["scheme"], "postgres") ? "pgsql:host=127.0.0.1;port=5432;dbname=maintenance_mode" : "mysql:host=127.0.0.1;port=3306;dbname=maintenance_mode"; new PDO($d, $u["user"], "");' 2>/dev/null; then echo "ready"; exit 0; fi
+            sleep 2
+          done
+          echo "database not ready"; exit 1
+
+      - name: Databases group
+        timeout-minutes: 10
+        run: vendor/bin/phpunit --no-coverage --group databases
+
   coverage:
     name: Code Coverage
     needs: changes

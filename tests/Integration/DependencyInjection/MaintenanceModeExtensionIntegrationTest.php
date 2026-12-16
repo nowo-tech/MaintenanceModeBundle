@@ -11,6 +11,12 @@ use Nowo\MaintenanceModeBundle\DependencyInjection\Compiler\AccessPortsPass;
 use Nowo\MaintenanceModeBundle\DependencyInjection\MaintenanceModeExtension;
 use Nowo\MaintenanceModeBundle\EventSubscriber\MaintenanceRequestSubscriber;
 use Nowo\MaintenanceModeBundle\Exclusion\MaintenanceExclusionMatcher;
+use Nowo\MaintenanceModeBundle\Infrastructure\Cache\CachedMaintenanceStateStorage;
+use Nowo\MaintenanceModeBundle\Infrastructure\Console\CopyStorageToDatabaseCommand;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\DoctrineMaintenanceHistoryStorage;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\DoctrineMaintenanceStateStorage;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\MaintenanceModeSchema;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\MaintenanceModeSchemaListener;
 use Nowo\MaintenanceModeBundle\Panel\PanelView;
 use Nowo\MaintenanceModeBundle\Security\ActorResolverInterface;
 use Nowo\MaintenanceModeBundle\Security\AllowAllMaintenanceModeAccessChecker;
@@ -24,12 +30,14 @@ use Nowo\MaintenanceModeBundle\Security\SecurityTokenActorResolver;
 use Nowo\MaintenanceModeBundle\Security\StaticActorResolver;
 use Nowo\MaintenanceModeBundle\Service\MaintenanceManager;
 use Nowo\MaintenanceModeBundle\Service\MaintenanceManagerInterface;
+use Nowo\MaintenanceModeBundle\Storage\FilesystemMaintenanceHistoryStorage;
 use Nowo\MaintenanceModeBundle\Storage\FilesystemMaintenanceStateStorage;
 use Nowo\MaintenanceModeBundle\Storage\MaintenanceHistoryStorageInterface;
 use Nowo\MaintenanceModeBundle\Storage\MaintenanceStateStorageInterface;
 use Nowo\MaintenanceModeBundle\Twig\MaintenanceExtension as TwigMaintenanceExtension;
 use Nowo\MaintenanceModeBundle\Twig\PanelChrome;
 use PHPUnit\Framework\TestCase;
+use Psr\Clock\ClockInterface;
 use ReflectionMethod;
 use ReflectionProperty;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -37,6 +45,7 @@ use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Extension\Extension;
 use Symfony\Component\HttpFoundation\Request;
 
+use function in_array;
 use function is_array;
 
 final class MaintenanceModeExtensionIntegrationTest extends TestCase
@@ -248,6 +257,93 @@ final class MaintenanceModeExtensionIntegrationTest extends TestCase
         self::assertSame('app.custom_history_storage', (string) $container->getAlias(MaintenanceHistoryStorageInterface::class));
         self::assertSame('app.custom_access_gate', (string) $container->getAlias(MaintenanceAccessGateInterface::class));
         self::assertSame('app.custom_access_gate', (string) $container->getAlias(MaintenancePanelAccessGateInterface::class));
+    }
+
+    public function testDoctrineBackendWiresTheTablesTheCacheAndTheCopyCommand(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.project_dir', sys_get_temp_dir());
+
+        (new MaintenanceModeExtension())->load([[
+            'panel'   => ['enabled' => false],
+            'storage' => [
+                'backend'     => 'doctrine',
+                'doctrine'    => ['connection' => 'maintenance', 'table_prefix' => 'app_'],
+                'state_cache' => ['pool' => 'cache.redis'],
+            ],
+        ]], $container);
+
+        self::assertSame(DoctrineMaintenanceStateStorage::class, (string) $container->getAlias(MaintenanceStateStorageInterface::class));
+        self::assertSame(DoctrineMaintenanceHistoryStorage::class, (string) $container->getAlias(MaintenanceHistoryStorageInterface::class));
+        self::assertSame('doctrine.dbal.maintenance_connection', (string) $container->getDefinition(DoctrineMaintenanceStateStorage::class)->getArgument(0));
+        self::assertSame(['app_'], $container->getDefinition(MaintenanceModeSchema::class)->getArguments());
+        self::assertSame([['event' => 'postGenerateSchema', 'connection' => 'maintenance']], $container->getDefinition(MaintenanceModeSchemaListener::class)->getTag('doctrine.event_listener'));
+        self::assertTrue($container->getDefinition(CopyStorageToDatabaseCommand::class)->hasTag('console.command'));
+
+        $cache = $container->getDefinition(CachedMaintenanceStateStorage::class);
+        self::assertSame(5, $cache->getArgument(2), 'The doctrine backend caches the state for 5 s by default.');
+        self::assertSame('cache.redis', (string) $cache->getArgument(3));
+        self::assertSame('doctrine:maintenance:app_', $cache->getArgument(4), 'The pool key is namespaced by the tables.');
+        self::assertSame('doctrine.dbal.maintenance_connection', (string) $cache->getArgument(5), 'and by the database identity.');
+        self::assertCount(3, $cache->getTag('kernel.event_listener'));
+        self::assertSame(CachedMaintenanceStateStorage::class, (string) $container->getDefinition(MaintenanceRequestSubscriber::class)->getArgument('$stateReader'));
+    }
+
+    public function testFilesystemBackendReadsTheStateOnEveryRequestUnlessATtlIsSet(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.project_dir', sys_get_temp_dir());
+        (new MaintenanceModeExtension())->load([['panel' => ['enabled' => false]]], $container);
+
+        self::assertFalse($container->hasDefinition(CachedMaintenanceStateStorage::class));
+        self::assertFalse($container->hasDefinition(DoctrineMaintenanceStateStorage::class));
+        self::assertNull($container->getDefinition(MaintenanceRequestSubscriber::class)->getArgument('$stateReader'));
+
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.project_dir', sys_get_temp_dir());
+        (new MaintenanceModeExtension())->load([['panel' => ['enabled' => false], 'storage' => ['state_cache' => ['ttl' => 2]]]], $container);
+
+        self::assertSame(2, $container->getDefinition(CachedMaintenanceStateStorage::class)->getArgument(2));
+        self::assertNull($container->getDefinition(CachedMaintenanceStateStorage::class)->getArgument(3));
+        self::assertSame('file:%kernel.project_dir%/var/maintenance/state.json', $container->getDefinition(CachedMaintenanceStateStorage::class)->getArgument(4));
+    }
+
+    public function testHistoryRetentionAndAHostOverrideNamespace(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.project_dir', sys_get_temp_dir());
+        $container->setDefinition('app.state', new Definition('stdClass'));
+        (new MaintenanceModeExtension())->load([[
+            'panel'   => ['enabled' => false],
+            'storage' => ['backend' => 'doctrine', 'state_storage' => 'app.state', 'history' => ['max_age_days' => 90]],
+        ]], $container);
+
+        self::assertSame(90, $container->getDefinition(FilesystemMaintenanceHistoryStorage::class)->getArgument('$maxAgeDays'));
+        self::assertSame(90, $container->getDefinition(DoctrineMaintenanceHistoryStorage::class)->getArgument(3));
+        self::assertSame('service:app.state', $container->getDefinition(CachedMaintenanceStateStorage::class)->getArgument(4));
+        self::assertNull($container->getDefinition(CachedMaintenanceStateStorage::class)->getArgument(5));
+    }
+
+    /**
+     * ZLK-L-4: a host without a clock service (no ClockInterface alias) still gets a working state cache.
+     */
+    public function testTheStateCacheWorksWithoutAClockService(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.project_dir', sys_get_temp_dir());
+        (new MaintenanceModeExtension())->load([['panel' => ['enabled' => false], 'storage' => ['state_cache' => ['ttl' => 3]]]], $container);
+        $container->getDefinition(CachedMaintenanceStateStorage::class)->setPublic(true);
+        foreach ($container->getDefinitions() as $id => $definition) {
+            if (!in_array($id, [CachedMaintenanceStateStorage::class, FilesystemMaintenanceStateStorage::class, 'service_container'], true)) {
+                $container->removeDefinition($id);
+            }
+        }
+        $container->compile(true);
+
+        self::assertFalse($container->has(ClockInterface::class));
+        $cached = $container->get(CachedMaintenanceStateStorage::class);
+        self::assertInstanceOf(CachedMaintenanceStateStorage::class, $cached);
+        self::assertFalse($cached->load()->isEnabled());
     }
 
     public function testLoadConfiguresPasswordGateAndSubscriberPriority(): void

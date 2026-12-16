@@ -9,6 +9,8 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Config\Definition\Processor;
 
+use function str_repeat;
+
 final class ConfigurationTest extends TestCase
 {
     public function testDefaults(): void
@@ -155,5 +157,45 @@ final class ConfigurationTest extends TestCase
         self::assertSame(['127.0.0.1'], $config['exclusions']['ips']);
         self::assertSame('$2y$10$example', $config['security']['password_hash']);
         self::assertSame('secret', $config['security']['bypass_token']);
+    }
+
+    public function testStorageBackendDefaultsKeepTheFiles(): void
+    {
+        $config = (new Processor())->processConfiguration(new Configuration(), [[]]);
+
+        self::assertSame('filesystem', $config['storage']['backend']);
+        self::assertSame(['connection' => 'default', 'table_prefix' => ''], $config['storage']['doctrine']);
+        self::assertSame(['ttl' => null, 'pool' => null], $config['storage']['state_cache']);
+        self::assertSame(['max_age_days' => null], $config['storage']['history']);
+    }
+
+    public function testStateCacheTtlIsAtMostFiveSeconds(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        (new Processor())->processConfiguration(new Configuration(), [['storage' => ['state_cache' => ['ttl' => 6]]]]);
+    }
+
+    public function testTablePrefixIsValidated(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        $this->expectExceptionMessage('table_prefix');
+
+        (new Processor())->processConfiguration(new Configuration(), [['storage' => ['doctrine' => ['table_prefix' => 'bad-prefix']]]]);
+    }
+
+    public function testTablePrefixStartsWithALetterAndHasAtMost24Characters(): void
+    {
+        $config = (new Processor())->processConfiguration(new Configuration(), [['storage' => ['doctrine' => ['table_prefix' => '_' . str_repeat('a', 23)]]]]);
+        self::assertSame('_' . str_repeat('a', 23), $config['storage']['doctrine']['table_prefix']);
+
+        foreach (['1app_', str_repeat('a', 25)] as $invalid) {
+            try {
+                (new Processor())->processConfiguration(new Configuration(), [['storage' => ['doctrine' => ['table_prefix' => $invalid]]]]);
+                self::fail($invalid . ' is refused.');
+            } catch (InvalidConfigurationException $e) {
+                self::assertStringContainsString('at most 24 characters', $e->getMessage());
+            }
+        }
     }
 }

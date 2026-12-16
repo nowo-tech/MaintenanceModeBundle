@@ -13,6 +13,7 @@
 - [Programmatic API](#programmatic-api)
   - [Twig](#twig)
 - [Custom storage / access gate](#custom-storage--access-gate)
+- [Several hosts or pods](#several-hosts-or-pods)
 - [Standard Symfony host](#standard-symfony-host)
 - [DDD / hexagonal host](#ddd--hexagonal-host)
   - [Panel access gate and actor resolver ports](#panel-access-gate-and-actor-resolver-ports)
@@ -293,6 +294,44 @@ and applies `storage.on_error`:
   independent of the application's database (a separate Redis, a file).
 - `rethrow`: the exception goes through (1.15: a 500).
 
+## Several hosts or pods
+
+Since 1.19.0 the state and the history can live in the database (`storage.backend: doctrine`, see
+[CONFIGURATION.md](CONFIGURATION.md#several-hosts-or-pods)). To move an existing install:
+
+1. Install `doctrine/dbal` and `nowo-tech/transaction-doctrine`; set `storage.backend: doctrine`.
+2. Create the tables: `php bin/console doctrine:migrations:diff` then `doctrine:migrations:migrate` (with doctrine/orm),
+   or `--create-tables` in the next step.
+3. Copy the files once:
+
+   ```bash
+   php bin/console nowo:maintenance-mode:storage:copy-to-database [--create-tables]
+   ```
+
+   The state is inserted only when the database has no state yet (never overwritten). The history is imported once
+   per database, in one transaction guarded by a row of the state table (`id = history_copied`), and only when the
+   history table is empty, so several pods may run the command at the same deploy: one copies, the others wait for it
+   and copy nothing. Later runs copy nothing either.
+4. Keep the files until you have checked the panel and the history; they are the way back (set `storage.backend` back
+   to `filesystem`; the files hold the state as it was before the switch).
+
+Behaviour across pods:
+
+- Enabling maintenance (panel, CLI, `MaintenanceManagerInterface`) is served at once by the worker that handled the
+  write. Every other worker, on the same pod or another, serves it within `storage.state_cache.ttl` seconds (at most
+  5), or at once with a pool shared by every pod.
+- While the database is down, a worker reads it at most once a second (the failure is cached for 1 s) and applies
+  `storage.on_error` (fail closed by default: the maintenance page).
+- Writes are one transaction each through transaction-doctrine's runner. The state is one row, replaced by each save
+  (last write wins, as with the file); history entries are separate rows, so concurrent appends from several pods are
+  all kept.
+- Run `nowo:maintenance-mode:tick` on one pod.
+- History entries carry the actor id (with `SecurityTokenActorResolver`, the user identifier: personal data). Set
+  `storage.history.max_age_days` to delete older entries after each new one (both backends), and include the history
+  in your records of processing. With `doctrine` the prune runs after the entry committed, as a separate best-effort
+  step (deleting by id the rows found by the `occurred_at` index): concurrent entries from several pods all commit, and
+  a prune that times out is logged and done by the next entry.
+
 ## Standard Symfony host
 
 Zero config. Install the bundle, import its routes and you get: filesystem state and history, the default
@@ -491,7 +530,7 @@ What the manager expects from a host `MaintenanceStateStorageInterface`:
   `fail_closed` that leaves excluded routes and the panel (a visible 500 for the operator); with `fail_open`, a host
   layout that calls the helpers fails on served pages too.
 - `tick` runs on one node; concurrent ticks can record a transition twice.
-- State writes are load-modify-save with no optimistic locking (last write wins).
+- State writes are load-modify-save with no optimistic locking (last write wins), also with the Doctrine backend.
 
 ## Twig overrides
 

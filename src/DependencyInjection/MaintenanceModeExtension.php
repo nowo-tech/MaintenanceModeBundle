@@ -4,13 +4,24 @@ declare(strict_types=1);
 
 namespace Nowo\MaintenanceModeBundle\DependencyInjection;
 
+use Doctrine\DBAL\Connection;
+use Doctrine\ORM\Tools\Event\GenerateSchemaEventArgs;
 use LogicException;
 use Nowo\MaintenanceModeBundle\Controller\MaintenancePanelController;
 use Nowo\MaintenanceModeBundle\Controller\MaintenancePreviewController;
 use Nowo\MaintenanceModeBundle\DependencyInjection\Compiler\AccessPortsPass;
+use Nowo\MaintenanceModeBundle\Event\MaintenanceDisabledEvent;
+use Nowo\MaintenanceModeBundle\Event\MaintenanceEnabledEvent;
+use Nowo\MaintenanceModeBundle\Event\MaintenanceUpdatedEvent;
 use Nowo\MaintenanceModeBundle\EventSubscriber\MaintenanceRequestSubscriber;
 use Nowo\MaintenanceModeBundle\Exclusion\MaintenanceExclusionMatcher;
 use Nowo\MaintenanceModeBundle\Form\AbstractMaintenanceFormType;
+use Nowo\MaintenanceModeBundle\Infrastructure\Cache\CachedMaintenanceStateStorage;
+use Nowo\MaintenanceModeBundle\Infrastructure\Console\CopyStorageToDatabaseCommand;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\DoctrineMaintenanceHistoryStorage;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\DoctrineMaintenanceStateStorage;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\MaintenanceModeSchema;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\MaintenanceModeSchemaListener;
 use Nowo\MaintenanceModeBundle\NowoMaintenanceModeBundle;
 use Nowo\MaintenanceModeBundle\Panel\PanelView;
 use Nowo\MaintenanceModeBundle\Security\ActorResolverInterface;
@@ -30,8 +41,10 @@ use Nowo\MaintenanceModeBundle\Storage\MaintenanceHistoryStorageInterface;
 use Nowo\MaintenanceModeBundle\Storage\MaintenanceStateStorageInterface;
 use Nowo\MaintenanceModeBundle\Twig\MaintenanceExtension as TwigMaintenanceExtension;
 use Nowo\MaintenanceModeBundle\Twig\PanelChrome;
+use Nowo\TransactionDoctrine\DoctrineTransactionRunner;
 use Psr\Clock\ClockInterface;
 use Symfony\Component\Config\FileLocator;
+use Symfony\Component\Console\Command\Command;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Extension\Extension;
@@ -42,11 +55,14 @@ use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 
 use function array_key_exists;
 use function array_values;
+use function class_exists;
 use function in_array;
 use function is_array;
 use function is_bool;
+use function is_int;
 use function is_string;
 use function rtrim;
+use function sprintf;
 
 final class MaintenanceModeExtension extends Extension implements PrependExtensionInterface
 {
@@ -244,21 +260,123 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
         $container->getDefinition(FilesystemMaintenanceStateStorage::class)
             ->setArgument('$filePath', $stateFile);
 
+        $maxAgeDays = $storage['history']['max_age_days'] ?? null;
         $container->getDefinition(FilesystemMaintenanceHistoryStorage::class)
-            ->setArgument('$filePath', $historyFile);
+            ->setArgument('$filePath', $historyFile)
+            ->setArgument('$maxAgeDays', is_int($maxAgeDays) ? $maxAgeDays : null)
+            ->setArgument('$clock', new Reference(ClockInterface::class, ContainerBuilder::IGNORE_ON_INVALID_REFERENCE));
+
+        $doctrine = ($storage['backend'] ?? Configuration::BACKEND_FILESYSTEM) === Configuration::BACKEND_DOCTRINE;
+        if ($doctrine) {
+            $this->configureDoctrine($container, $storage);
+        }
 
         $stateOverride = $storage['state_storage'] ?? null;
         if (is_string($stateOverride) && $stateOverride !== '') {
             $container->setAlias(MaintenanceStateStorageInterface::class, $stateOverride)->setPublic(false);
         } else {
-            $container->setAlias(MaintenanceStateStorageInterface::class, FilesystemMaintenanceStateStorage::class)->setPublic(false);
+            $container->setAlias(MaintenanceStateStorageInterface::class, $doctrine ? DoctrineMaintenanceStateStorage::class : FilesystemMaintenanceStateStorage::class)->setPublic(false);
         }
 
         $historyOverride = $storage['history_storage'] ?? null;
         if (is_string($historyOverride) && $historyOverride !== '') {
             $container->setAlias(MaintenanceHistoryStorageInterface::class, $historyOverride)->setPublic(false);
         } else {
-            $container->setAlias(MaintenanceHistoryStorageInterface::class, FilesystemMaintenanceHistoryStorage::class)->setPublic(false);
+            $container->setAlias(MaintenanceHistoryStorageInterface::class, $doctrine ? DoctrineMaintenanceHistoryStorage::class : FilesystemMaintenanceHistoryStorage::class)->setPublic(false);
+        }
+
+        $ttl = $this->stateCacheTtl($storage);
+        if ($ttl > 0) {
+            $pool = $storage['state_cache']['pool'] ?? null;
+            $container->setDefinition(CachedMaintenanceStateStorage::class, new Definition(CachedMaintenanceStateStorage::class, [
+                new Reference(MaintenanceStateStorageInterface::class),
+                new Reference(ClockInterface::class, ContainerBuilder::IGNORE_ON_INVALID_REFERENCE),
+                $ttl,
+                is_string($pool) && $pool !== '' ? new Reference($pool) : null,
+                $this->cacheNamespace($storage, $doctrine, $stateFile),
+                $doctrine && (!is_string($stateOverride) || $stateOverride === '')
+                    ? new Reference(sprintf('doctrine.dbal.%s_connection', (string) $storage['doctrine']['connection']))
+                    : null,
+            ]))
+                ->addTag('kernel.reset', ['method' => 'reset'])
+                ->addTag('kernel.event_listener', ['event' => MaintenanceEnabledEvent::class, 'method' => 'invalidate'])
+                ->addTag('kernel.event_listener', ['event' => MaintenanceDisabledEvent::class, 'method' => 'invalidate'])
+                ->addTag('kernel.event_listener', ['event' => MaintenanceUpdatedEvent::class, 'method' => 'invalidate']);
+        }
+    }
+
+    /**
+     * What the cached state belongs to (hashed into the pool key): a host override, the database tables, or the file.
+     *
+     * @param array<string, mixed> $storage
+     */
+    private function cacheNamespace(array $storage, bool $doctrine, string $stateFile): string
+    {
+        $override = $storage['state_storage'] ?? null;
+        if (is_string($override) && $override !== '') {
+            return 'service:' . $override;
+        }
+
+        return $doctrine
+            ? 'doctrine:' . $storage['doctrine']['connection'] . ':' . $storage['doctrine']['table_prefix']
+            : 'file:' . $stateFile;
+    }
+
+    /**
+     * `storage.state_cache.ttl`; null = 5 s with the doctrine backend, 0 (no cache) with filesystem.
+     *
+     * @param array<string, mixed> $storage
+     */
+    private function stateCacheTtl(array $storage): int
+    {
+        $ttl = $storage['state_cache']['ttl'] ?? null;
+        if (is_int($ttl)) {
+            return $ttl;
+        }
+
+        return ($storage['backend'] ?? Configuration::BACKEND_FILESYSTEM) === Configuration::BACKEND_DOCTRINE ? Configuration::STATE_CACHE_MAX_TTL : 0;
+    }
+
+    /**
+     * Doctrine backend (since 1.19.0): the two storages, their schema, the ORM schema listener and the copy command.
+     *
+     * @param array<string, mixed> $storage
+     */
+    private function configureDoctrine(ContainerBuilder $container, array $storage): void
+    {
+        if (!class_exists(Connection::class) || !class_exists(DoctrineTransactionRunner::class)) {
+            throw new LogicException('nowo_maintenance_mode: storage.backend "doctrine" requires doctrine/dbal and nowo-tech/transaction-doctrine (composer require doctrine/dbal nowo-tech/transaction-doctrine).'); // @codeCoverageIgnore
+        }
+
+        $connectionName = (string) $storage['doctrine']['connection'];
+        $connection     = new Reference(sprintf('doctrine.dbal.%s_connection', $connectionName));
+
+        $container->setDefinition(MaintenanceModeSchema::class, new Definition(MaintenanceModeSchema::class, [(string) $storage['doctrine']['table_prefix']]));
+        $container->setDefinition(DoctrineMaintenanceStateStorage::class, new Definition(DoctrineMaintenanceStateStorage::class, [$connection, new Reference(MaintenanceModeSchema::class)]));
+        $maxAgeDays = $storage['history']['max_age_days'] ?? null;
+        $container->setDefinition(DoctrineMaintenanceHistoryStorage::class, new Definition(DoctrineMaintenanceHistoryStorage::class, [
+            $connection,
+            new Reference(MaintenanceModeSchema::class),
+            null,
+            is_int($maxAgeDays) ? $maxAgeDays : null,
+            new Reference(ClockInterface::class, ContainerBuilder::IGNORE_ON_INVALID_REFERENCE),
+            new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
+        ]));
+
+        if (class_exists(GenerateSchemaEventArgs::class)) {
+            $container->setDefinition(MaintenanceModeSchemaListener::class, new Definition(MaintenanceModeSchemaListener::class, [new Reference(MaintenanceModeSchema::class), $connection]))
+                ->addTag('doctrine.event_listener', ['event' => 'postGenerateSchema', 'connection' => $connectionName]);
+        }
+
+        if (class_exists(Command::class)) {
+            $container->setDefinition(CopyStorageToDatabaseCommand::class, new Definition(CopyStorageToDatabaseCommand::class, [
+                new Reference(FilesystemMaintenanceStateStorage::class),
+                new Reference(FilesystemMaintenanceHistoryStorage::class),
+                new Reference(DoctrineMaintenanceStateStorage::class),
+                new Reference(DoctrineMaintenanceHistoryStorage::class),
+                new Reference(MaintenanceModeSchema::class),
+                $connection,
+            ]))->addTag('console.command', ['command' => CopyStorageToDatabaseCommand::NAME]);
         }
     }
 
@@ -424,7 +542,8 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
             ->setArgument('$clock', new Reference(ClockInterface::class, ContainerBuilder::IGNORE_ON_INVALID_REFERENCE))
             ->setArgument('$onStorageError', (string) ($config['storage']['on_error'] ?? MaintenanceRequestSubscriber::ON_ERROR_FAIL_CLOSED))
             ->setArgument('$logger', new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE))
-            ->setArgument('$defaultMessage', $config['default_message']);
+            ->setArgument('$defaultMessage', $config['default_message'])
+            ->setArgument('$stateReader', $this->stateCacheTtl($config['storage']) > 0 ? new Reference(CachedMaintenanceStateStorage::class) : null);
 
         // Tagged here instead of #[AsEventListener] because the kernel.request priority is configurable
         // (`subscriber_priority`), which an attribute cannot read (documented exception to REQ-SF-003).
