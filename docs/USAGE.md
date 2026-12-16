@@ -308,18 +308,27 @@ Since 1.19.0 the state and the history can live in the database (`storage.backen
    php bin/console nowo:maintenance-mode:storage:copy-to-database [--create-tables]
    ```
 
-   The state is copied only when the database has no state yet, the history only when the history table is empty (all
-   entries in one transaction). A second run copies nothing, so the command can run on every deploy.
-4. Remove the files once the database serves the state.
+   The state is inserted only when the database has no state yet (never overwritten). The history is imported once
+   per database, in one transaction guarded by a row of the state table (`id = history_copied`), and only when the
+   history table is empty, so several pods may run the command at the same deploy: one copies, the others wait for it
+   and copy nothing. Later runs copy nothing either.
+4. Keep the files until you have checked the panel and the history; they are the way back (set `storage.backend` back
+   to `filesystem`; the files hold the state as it was before the switch).
 
 Behaviour across pods:
 
-- Enabling maintenance on one pod (panel, CLI, `MaintenanceManagerInterface`) is served by that pod on its next request
-  and by every other pod within `storage.state_cache.ttl` seconds (at most 5; at once with a shared `pool`).
+- Enabling maintenance (panel, CLI, `MaintenanceManagerInterface`) is served at once by the worker that handled the
+  write. Every other worker, on the same pod or another, serves it within `storage.state_cache.ttl` seconds (at most
+  5), or at once with a pool shared by every pod.
+- While the database is down, a worker reads it at most once a second (the failure is cached for 1 s) and applies
+  `storage.on_error` (fail closed by default: the maintenance page).
 - Writes are one transaction each through transaction-doctrine's runner. The state is one row, replaced by each save
   (last write wins, as with the file); history entries are separate rows, so concurrent appends from several pods are
   all kept.
 - Run `nowo:maintenance-mode:tick` on one pod.
+- History entries carry the actor id (with `SecurityTokenActorResolver`, the user identifier: personal data). Set
+  `storage.history.max_age_days` to delete older entries on each new one (both backends), and include the history in
+  your records of processing.
 
 ## Standard Symfony host
 

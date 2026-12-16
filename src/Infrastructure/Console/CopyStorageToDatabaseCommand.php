@@ -17,7 +17,6 @@ use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 
 use function array_reverse;
-use function count;
 use function implode;
 use function sprintf;
 
@@ -25,8 +24,10 @@ use const PHP_INT_MAX;
 
 /**
  * `nowo:maintenance-mode:storage:copy-to-database` (since 1.19.0): copies the state file and the history file into the
- * Doctrine backend tables, once. Idempotent: the state is copied only when the database has no state row, the history
- * only when the history table is empty (all entries in one transaction), so a second run copies nothing.
+ * Doctrine backend tables, once. Idempotent and safe when several pods run it at once: the state is inserted only when
+ * the database has no state row (never overwritten), and the history is imported in one transaction guarded by a row
+ * of the state table ({@see DoctrineMaintenanceHistoryStorage::COPY_GUARD_ID}), only when the history table is empty,
+ * so it is never copied twice.
  */
 final class CopyStorageToDatabaseCommand extends Command
 {
@@ -59,22 +60,13 @@ final class CopyStorageToDatabaseCommand extends Command
             $io->writeln($created === [] ? 'Tables: all present.' : sprintf('Tables created: %s.', implode(', ', $created)));
         }
 
-        $stateCopied = false;
-        if (!$this->state->exists()) {
-            $this->state->save($this->sourceState->load());
-            $stateCopied = true;
-        }
+        $stateCopied = $this->state->saveIfAbsent($this->sourceState->load());
         $io->writeln($stateCopied ? 'State: copied.' : 'State: already in the database, left as it is.');
 
-        $historyCopied = 0;
-        if ($this->history->count() === 0) {
-            $entries = array_reverse($this->sourceHistory->list(PHP_INT_MAX));
-            $this->history->appendAll($entries);
-            $historyCopied = count($entries);
-            $io->writeln(sprintf('History: %d entries copied.', $historyCopied));
-        } else {
-            $io->writeln('History: the database already has entries, nothing copied.');
-        }
+        $historyCopied = $this->history->importOnce(array_reverse($this->sourceHistory->list(PHP_INT_MAX)));
+        $io->writeln($historyCopied === null
+            ? 'History: already copied, or the database already has entries; nothing copied.'
+            : sprintf('History: %d entries copied.', $historyCopied));
 
         $io->success($stateCopied || $historyCopied > 0 ? 'Maintenance storage copied to the database.' : 'Nothing to copy: the database already holds the maintenance storage.');
 

@@ -5,15 +5,21 @@ declare(strict_types=1);
 namespace Nowo\MaintenanceModeBundle\Tests\Integration\Doctrine;
 
 use DateTimeImmutable;
-use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Driver\Exception as DriverException;
-use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\DBAL\Exception\DeadlockException;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Exception;
+use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\DoctrineMaintenanceHistoryStorage;
 use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\DoctrineMaintenanceStateStorage;
 use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\MaintenanceModeSchema;
 use Nowo\MaintenanceModeBundle\Model\MaintenanceState;
+use Nowo\MaintenanceModeBundle\Tests\Support\TestDatabase;
 use Nowo\TransactionContract\TransactionRunnerInterface;
+use Nowo\TransactionContract\TransientStorageFailure;
 use PHPUnit\Framework\Attributes\Group;
+use RuntimeException;
+
+use function array_shift;
 
 #[Group('databases')]
 final class DoctrineMaintenanceStateStorageTest extends DatabaseTestCase
@@ -72,34 +78,134 @@ final class DoctrineMaintenanceStateStorageTest extends DatabaseTestCase
     }
 
     /**
-     * Two pods save the first state at once: the second INSERT meets the primary key and becomes an UPDATE.
+     * ZLK-L-1: pod B saved the first state while pod A's transaction was open. A's save meets the key and leaves its
+     * transaction usable (PostgreSQL aborts a transaction on a failed INSERT: 25P02).
      */
-    public function testConcurrentFirstSaveBecomesAnUpdate(): void
+    public function testFirstSaveInsideAnOpenTransactionMeetsAnotherPodsRow(): void
     {
-        $connection = $this->createMock(Connection::class);
-        $connection->expects(self::exactly(2))->method('executeStatement')->willReturnOnConsecutiveCalls(0, 1);
-        $connection->expects(self::once())->method('insert')->willThrowException(
-            new UniqueConstraintViolationException(new class('duplicate key') extends Exception implements DriverException {
-                public function getSQLState(): string
-                {
-                    return '23000';
-                }
-            }, null),
-        );
+        $other = TestDatabase::connect(TestDatabase::params($this->baseDir . '/maintenance.sqlite'));
+        $podA  = new DoctrineMaintenanceStateStorage($this->connection);
 
-        $runner = new class implements TransactionRunnerInterface {
-            public int $runs = 0;
+        $this->connection->beginTransaction();
+        self::assertFalse($podA->load()->isEnabled());
+        if ($this->connection->getDatabasePlatform() instanceof SQLitePlatform) {
+            // SQLite has one writer: pod B's row is there before A writes.
+            $this->connection->rollBack();
+            (new DoctrineMaintenanceStateStorage($other))->save((new MaintenanceState())->withMessage('B'));
+            $this->connection->beginTransaction();
+        } else {
+            (new DoctrineMaintenanceStateStorage($other))->save((new MaintenanceState())->withMessage('B'));
+        }
 
-            public function run(callable $operation): mixed
-            {
-                ++$this->runs;
+        $podA->save((new MaintenanceState())->withEnabled(true)->withMessage('A'));
+        self::assertSame(1, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM ' . MaintenanceModeSchema::STATE_TABLE), 'The transaction is still usable.');
+        $this->connection->commit();
 
-                return $operation();
+        self::assertSame('A', (new DoctrineMaintenanceStateStorage($other))->load()->getMessage());
+        $other->close();
+    }
+
+    public function testSaveIfAbsentNeverOverwrites(): void
+    {
+        $storage = new DoctrineMaintenanceStateStorage($this->connection);
+
+        self::assertTrue($storage->saveIfAbsent((new MaintenanceState())->withMessage('first')));
+        self::assertFalse($storage->saveIfAbsent((new MaintenanceState())->withMessage('second')));
+        self::assertSame('first', $storage->load()->getMessage());
+    }
+
+    public function testCopyWritesRethrowOtherFailures(): void
+    {
+        $runner = $this->failingRunner([TransientStorageFailure::fromPrevious(new RuntimeException('down'), 1), TransientStorageFailure::fromPrevious(new RuntimeException('down'), 1)]);
+        foreach ([
+            fn (): bool => (new DoctrineMaintenanceStateStorage($this->connection, new MaintenanceModeSchema(), $runner))->saveIfAbsent(new MaintenanceState()),
+            fn (): ?int => (new DoctrineMaintenanceHistoryStorage($this->connection, new MaintenanceModeSchema(), $runner))->importOnce([]),
+        ] as $write) {
+            try {
+                $write();
+                self::fail('A failure other than the key is not "already there".');
+            } catch (TransientStorageFailure) {
             }
-        };
+        }
+        self::assertSame(2, $runner->runs);
+    }
 
-        (new DoctrineMaintenanceStateStorage($connection, new MaintenanceModeSchema(), $runner))->save((new MaintenanceState())->withEnabled(true));
+    public function testADeadlockedFirstSaveIsReplayedOnce(): void
+    {
+        $runner  = $this->failingRunner([$this->deadlock()]);
+        $storage = new DoctrineMaintenanceStateStorage($this->connection, new MaintenanceModeSchema(), $runner);
 
-        self::assertSame(1, $runner->runs, 'The whole save is one write unit of the runner.');
+        $storage->save((new MaintenanceState())->withEnabled(true));
+
+        self::assertSame(2, $runner->runs);
+        self::assertTrue($storage->load()->isEnabled());
+    }
+
+    public function testOtherFailuresAndDeadlocksInsideACallersTransactionAreNotReplayed(): void
+    {
+        $runner  = $this->failingRunner([TransientStorageFailure::fromPrevious(new RuntimeException('lock wait timeout'), 1)]);
+        $storage = new DoctrineMaintenanceStateStorage($this->connection, new MaintenanceModeSchema(), $runner);
+        try {
+            $storage->save(new MaintenanceState());
+            self::fail('Not a deadlock: no replay.');
+        } catch (TransientStorageFailure) {
+            self::assertSame(1, $runner->runs);
+        }
+
+        $runner  = $this->failingRunner([$this->deadlock()]);
+        $storage = new DoctrineMaintenanceStateStorage($this->connection, new MaintenanceModeSchema(), $runner);
+        $this->connection->beginTransaction();
+        try {
+            $storage->save(new MaintenanceState());
+            self::fail('Inside the caller\'s transaction: no replay.');
+        } catch (TransientStorageFailure) {
+            self::assertSame(1, $runner->runs);
+        } finally {
+            $this->connection->rollBack();
+        }
+    }
+
+    private function deadlock(): TransientStorageFailure
+    {
+        return TransientStorageFailure::fromPrevious(new DeadlockException(new class('deadlock') extends Exception implements DriverException {
+            public function getSQLState(): string
+            {
+                return '40001';
+            }
+        }, null), 1);
+    }
+
+    /**
+     * @param list<TransientStorageFailure> $failures thrown by the first runs, in order
+     */
+    private function failingRunner(array $failures): FailingRunner
+    {
+        return new FailingRunner($failures);
+    }
+}
+
+/**
+ * @internal
+ */
+final class FailingRunner implements TransactionRunnerInterface
+{
+    public int $runs = 0;
+
+    /**
+     * @param list<TransientStorageFailure> $failures
+     */
+    public function __construct(private array $failures)
+    {
+    }
+
+    public function run(callable $operation): mixed
+    {
+        ++$this->runs;
+        $failure = array_shift($this->failures);
+        if ($failure instanceof TransientStorageFailure) {
+            throw $failure;
+        }
+
+        return $operation();
     }
 }

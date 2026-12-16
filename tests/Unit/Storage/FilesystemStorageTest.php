@@ -10,9 +10,17 @@ use Nowo\MaintenanceModeBundle\Model\MaintenanceState;
 use Nowo\MaintenanceModeBundle\Storage\FilesystemMaintenanceHistoryStorage;
 use Nowo\MaintenanceModeBundle\Storage\FilesystemMaintenanceStateStorage;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Clock\MockClock;
+use Symfony\Component\Filesystem\Filesystem;
 
+use function array_map;
+use function dirname;
+use function file_get_contents;
+use function file_put_contents;
 use function sys_get_temp_dir;
 use function uniqid;
+
+use const FILE_APPEND;
 
 final class FilesystemStorageTest extends TestCase
 {
@@ -135,5 +143,26 @@ final class FilesystemStorageTest extends TestCase
         self::assertSame([], $storage->list(10));
 
         @unlink($missing);
+    }
+
+    public function testHistoryRetentionPrunesOnAppend(): void
+    {
+        $file  = sys_get_temp_dir() . '/mm_hist_retention_' . uniqid('', true) . '/history.jsonl';
+        $plain = new FilesystemMaintenanceHistoryStorage($file);
+        $plain->append(new MaintenanceHistoryEntry('enabled', new DateTimeImmutable('2026-11-01T10:00:00+05:00'), 'ops'));
+        $plain->append(new MaintenanceHistoryEntry('disabled', new DateTimeImmutable('2026-11-20T10:00:00-03:00'), 'ops'));
+        file_put_contents($file, "not json\n\n", FILE_APPEND);
+
+        $storage = new FilesystemMaintenanceHistoryStorage($file, 30, new MockClock('2026-12-16T10:00:00+00:00'));
+        $storage->append(new MaintenanceHistoryEntry('updated', new DateTimeImmutable('2026-12-16T10:00:00+00:00'), 'ops'));
+
+        self::assertSame(['updated', 'disabled'], array_map(static fn (MaintenanceHistoryEntry $e): string => $e->getAction(), $storage->list()));
+        self::assertStringContainsString('not json', (string) file_get_contents($file), 'Lines without a date are kept.');
+
+        $fresh = new FilesystemMaintenanceHistoryStorage(dirname($file) . '/new/history.jsonl', 30, new MockClock('2026-12-16T10:00:00+00:00'));
+        $fresh->append(new MaintenanceHistoryEntry('enabled', new DateTimeImmutable('2026-12-16T10:00:00+00:00')));
+        self::assertCount(1, $fresh->list());
+
+        (new Filesystem())->remove(dirname($file));
     }
 }

@@ -70,6 +70,10 @@
         "twig/twig": "^3.12",
         "vincentlanglet/twig-cs-fixer": "^4.0"
     },
+    "conflict": {
+        "doctrine/dbal": "<3.8.2",
+        "nowo-tech/transaction-doctrine": "<1.10"
+    },
     "suggest": {
         "symfony/twig-bundle": "Required to render maintenance and panel templates",
         "symfony/translation": "Required for |trans in panel and public maintenance templates",

@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Nowo\MaintenanceModeBundle\Infrastructure\Doctrine;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\DeadlockException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Nowo\MaintenanceModeBundle\Model\MaintenanceState;
 use Nowo\MaintenanceModeBundle\Storage\MaintenanceStateStorageInterface;
 use Nowo\TransactionContract\TransactionRunnerInterface;
+use Nowo\TransactionContract\TransientStorageFailure;
 use Nowo\TransactionDoctrine\DoctrineTransactionRunner;
+use Throwable;
 
 use function is_array;
 use function is_string;
@@ -23,9 +26,10 @@ use const JSON_UNESCAPED_SLASHES;
  * {@see MaintenanceStateStorageInterface} on one database row (`maintenance_mode_state`, id `default`), shared by every
  * host and pod that uses the same database (since 1.19.0). Plain DBAL statements; never the host's entity manager.
  *
- * save() is one write unit in transaction-doctrine's runner (REQ-RUNTIME-003): an UPDATE, and an INSERT when the row does
- * not exist yet; a concurrent first INSERT is caught on the primary key and becomes the UPDATE (the last save wins, as
- * with the JSON file). A lock conflict or lost connection surfaces as a TransientStorageFailure. Stateless.
+ * save() is one upsert statement ({@see PlatformUpsert}) in transaction-doctrine's runner (REQ-RUNTIME-003), so two
+ * first saves racing never abort a transaction (PostgreSQL 25P02); the last save wins, as with the JSON file. A MySQL /
+ * MariaDB deadlock between them is replayed once. Any other lock conflict or a lost connection surfaces as a
+ * TransientStorageFailure. Stateless.
  */
 final readonly class DoctrineMaintenanceStateStorage implements MaintenanceStateStorageInterface
 {
@@ -58,22 +62,57 @@ final readonly class DoctrineMaintenanceStateStorage implements MaintenanceState
         return $this->connection->fetchOne('SELECT 1 FROM ' . $this->schema->stateTable() . ' WHERE id = ?', [self::ROW_ID]) !== false;
     }
 
-    public function save(MaintenanceState $state): void
+    /**
+     * Inserts the state only when no state row exists (the copy command): false when one was there, or when a
+     * concurrent run inserted it first. Never overwrites a state.
+     */
+    public function saveIfAbsent(MaintenanceState $state): bool
     {
         $payload = json_encode($state->toArray(), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        $table   = $this->schema->stateTable();
 
-        $this->runner->run(function () use ($table, $payload): void {
-            // MySQL counts an UPDATE that changes nothing as 0 rows: the INSERT then meets the key and the UPDATE runs again.
-            if ($this->connection->executeStatement('UPDATE ' . $table . ' SET payload = ? WHERE id = ?', [$payload, self::ROW_ID]) > 0) {
-                return;
+        try {
+            $this->runner->run(function () use ($payload): void {
+                $this->connection->insert($this->schema->stateTable(), ['id' => self::ROW_ID, 'payload' => $payload]);
+            });
+        } catch (Throwable $failure) {
+            if (!$failure instanceof UniqueConstraintViolationException) {
+                throw $failure;
             }
 
-            try {
-                $this->connection->insert($table, ['id' => self::ROW_ID, 'payload' => $payload]);
-            } catch (UniqueConstraintViolationException) {
-                $this->connection->executeStatement('UPDATE ' . $table . ' SET payload = ? WHERE id = ?', [$payload, self::ROW_ID]);
+            return false;
+        }
+
+        return true;
+    }
+
+    public function save(MaintenanceState $state): void
+    {
+        $payload   = json_encode($state->toArray(), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $operation = function () use ($payload): void {
+            PlatformUpsert::execute($this->connection, $this->schema->stateTable(), ['id' => self::ROW_ID], ['payload' => $payload]);
+        };
+
+        try {
+            $this->runner->run($operation);
+        } catch (TransientStorageFailure $failure) {
+            // Two first saves racing on MySQL / MariaDB can deadlock on the key gap: the server rolled this one back
+            // and it is safe to replay once, unless it ran inside a caller's transaction (that one is lost too).
+            if (!$this->isDeadlock($failure) || $this->connection->isTransactionActive()) {
+                throw $failure;
             }
-        });
+
+            $this->runner->run($operation);
+        }
+    }
+
+    private function isDeadlock(Throwable $failure): bool
+    {
+        for ($cause = $failure; $cause instanceof Throwable; $cause = $cause->getPrevious()) {
+            if ($cause instanceof DeadlockException) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

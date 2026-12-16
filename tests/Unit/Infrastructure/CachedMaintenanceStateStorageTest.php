@@ -8,6 +8,7 @@ use Nowo\MaintenanceModeBundle\Infrastructure\Cache\CachedMaintenanceStateStorag
 use Nowo\MaintenanceModeBundle\Model\MaintenanceState;
 use Nowo\MaintenanceModeBundle\Storage\MaintenanceStateStorageInterface;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\Clock\MockClock;
 
@@ -74,6 +75,54 @@ final class CachedMaintenanceStateStorageTest extends TestCase
         self::assertSame('Upgrading', $state->getMessage());
     }
 
+    public function testPoolKeyIsNamespacedByTheStorage(): void
+    {
+        $pool  = new ArrayAdapter();
+        $first = new CachedMaintenanceStateStorage($this->inner(), new MockClock(), 5, $pool, 'doctrine:default:');
+        $other = new InMemoryStateStorage();
+        $other->save((new MaintenanceState())->withEnabled(true));
+        $second = new CachedMaintenanceStateStorage($other, new MockClock(), 5, $pool, 'doctrine:default:app_');
+
+        self::assertFalse($first->load()->isEnabled());
+        self::assertTrue($second->load()->isEnabled(), 'Two storages sharing one pool never read each other.');
+        self::assertNotSame($first->cacheKey(), $second->cacheKey());
+        self::assertStringStartsWith(CachedMaintenanceStateStorage::CACHE_KEY . '.', $first->cacheKey());
+        self::assertSame(CachedMaintenanceStateStorage::CACHE_KEY, (new CachedMaintenanceStateStorage($this->inner()))->cacheKey());
+    }
+
+    public function testAFailedReadIsRethrownForOneSecondWithoutReadingAgain(): void
+    {
+        $inner       = $this->inner();
+        $inner->fail = true;
+        $clock       = new MockClock('2026-12-16 10:00:00');
+        $cached      = new CachedMaintenanceStateStorage($inner, $clock, 5);
+
+        foreach ([1, 1] as $expectedLoads) {
+            try {
+                $cached->load();
+                self::fail('The storage is down.');
+            } catch (RuntimeException) {
+                self::assertSame($expectedLoads, $inner->loads);
+            }
+        }
+
+        $clock->sleep(1);
+        $inner->fail = false;
+        self::assertFalse($cached->load()->isEnabled(), 'After one second the storage is read again.');
+        self::assertSame(2, $inner->loads);
+    }
+
+    public function testWithoutAClockTheSystemClockIsUsed(): void
+    {
+        $inner  = $this->inner();
+        $cached = new CachedMaintenanceStateStorage($inner, null, 5);
+
+        $cached->load();
+        $cached->load();
+
+        self::assertSame(1, $inner->loads);
+    }
+
     private function inner(): MaintenanceStateStorageInterface&InMemoryStateStorage
     {
         return new InMemoryStateStorage();
@@ -94,9 +143,14 @@ final class InMemoryStateStorage implements MaintenanceStateStorageInterface
         $this->state = new MaintenanceState();
     }
 
+    public bool $fail = false;
+
     public function load(): MaintenanceState
     {
         ++$this->loads;
+        if ($this->fail) {
+            throw new RuntimeException('database down');
+        }
 
         return $this->state;
     }

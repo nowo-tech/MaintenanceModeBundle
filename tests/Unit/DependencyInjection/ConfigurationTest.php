@@ -9,6 +9,8 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Config\Definition\Processor;
 
+use function str_repeat;
+
 final class ConfigurationTest extends TestCase
 {
     public function testDefaults(): void
@@ -164,6 +166,7 @@ final class ConfigurationTest extends TestCase
         self::assertSame('filesystem', $config['storage']['backend']);
         self::assertSame(['connection' => 'default', 'table_prefix' => ''], $config['storage']['doctrine']);
         self::assertSame(['ttl' => null, 'pool' => null], $config['storage']['state_cache']);
+        self::assertSame(['max_age_days' => null], $config['storage']['history']);
     }
 
     public function testStateCacheTtlIsAtMostFiveSeconds(): void
@@ -179,5 +182,20 @@ final class ConfigurationTest extends TestCase
         $this->expectExceptionMessage('table_prefix');
 
         (new Processor())->processConfiguration(new Configuration(), [['storage' => ['doctrine' => ['table_prefix' => 'bad-prefix']]]]);
+    }
+
+    public function testTablePrefixStartsWithALetterAndHasAtMost24Characters(): void
+    {
+        $config = (new Processor())->processConfiguration(new Configuration(), [['storage' => ['doctrine' => ['table_prefix' => '_' . str_repeat('a', 23)]]]]);
+        self::assertSame('_' . str_repeat('a', 23), $config['storage']['doctrine']['table_prefix']);
+
+        foreach (['1app_', str_repeat('a', 25)] as $invalid) {
+            try {
+                (new Processor())->processConfiguration(new Configuration(), [['storage' => ['doctrine' => ['table_prefix' => $invalid]]]]);
+                self::fail($invalid . ' is refused.');
+            } catch (InvalidConfigurationException $e) {
+                self::assertStringContainsString('at most 24 characters', $e->getMessage());
+            }
+        }
     }
 }

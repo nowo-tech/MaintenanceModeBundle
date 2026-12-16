@@ -4,56 +4,107 @@ declare(strict_types=1);
 
 namespace Nowo\MaintenanceModeBundle\Infrastructure\Doctrine;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Nowo\MaintenanceModeBundle\Model\MaintenanceHistoryEntry;
 use Nowo\MaintenanceModeBundle\Storage\MaintenanceHistoryStorageInterface;
 use Nowo\TransactionContract\TransactionRunnerInterface;
 use Nowo\TransactionDoctrine\DoctrineTransactionRunner;
+use Psr\Clock\ClockInterface;
+use Symfony\Component\Clock\NativeClock;
+use Throwable;
 
+use function count;
 use function is_array;
 use function is_string;
 use function json_decode;
 use function json_encode;
+use function sprintf;
 
+use const DATE_ATOM;
 use const JSON_THROW_ON_ERROR;
 use const JSON_UNESCAPED_SLASHES;
 
 /**
  * {@see MaintenanceHistoryStorageInterface} on the `maintenance_mode_history` table (since 1.19.0): one INSERT per entry,
- * so concurrent appends from several pods never lose one; list() returns the newest first (highest id). Plain DBAL
+ * so concurrent appends from several pods never lose one; list() returns the newest first (highest id). With
+ * `storage.history.max_age_days`, each append also deletes the older entries in the same transaction. Plain DBAL
  * statements; never the host's entity manager. Stateless.
  */
 final readonly class DoctrineMaintenanceHistoryStorage implements MaintenanceHistoryStorageInterface
 {
+    /** Row of the state table that records the history import of the copy command. */
+    public const COPY_GUARD_ID = 'history_copied';
+
     private TransactionRunnerInterface $runner;
 
+    private ClockInterface $clock;
+
+    /**
+     * @param int|null $maxAgeDays `storage.history.max_age_days`: entries older than this are deleted with each append
+     */
     public function __construct(
         private Connection $connection,
         private MaintenanceModeSchema $schema = new MaintenanceModeSchema(),
         ?TransactionRunnerInterface $runner = null,
+        private ?int $maxAgeDays = null,
+        ?ClockInterface $clock = null,
     ) {
         $this->runner = $runner ?? DoctrineTransactionRunner::forConnection($connection);
+        $this->clock  = $clock ?? new NativeClock();
     }
 
     public function append(MaintenanceHistoryEntry $entry): void
     {
         $this->runner->run(function () use ($entry): void {
             $this->insert($entry);
+            if ($this->maxAgeDays !== null) {
+                $cutoff = self::utc($this->clock->now()->modify(sprintf('-%d days', $this->maxAgeDays)));
+                $this->connection->executeStatement('DELETE FROM ' . $this->schema->historyTable() . ' WHERE occurred_at < ?', [$cutoff]);
+            }
         });
     }
 
     /**
-     * Appends every entry, oldest first, in one transaction (the copy command): all of them or none.
+     * `occurred_at` column value: UTC, so string order is time order (retention, any database).
+     */
+    public static function utc(DateTimeImmutable $at): string
+    {
+        return $at->setTimezone(new DateTimeZone('UTC'))->format(DATE_ATOM);
+    }
+
+    /**
+     * The copy command's history import (since 1.19.0), at most once per database: in one transaction, it inserts the
+     * guard row {@see COPY_GUARD_ID} into the state table (a concurrent run waits on that key, then finds it), and
+     * appends every entry, oldest first, only when the history table is still empty.
      *
      * @param list<MaintenanceHistoryEntry> $entries
+     *
+     * @return int|null the entries copied; null when a run already did it, or the table already had entries
      */
-    public function appendAll(array $entries): void
+    public function importOnce(array $entries): ?int
     {
-        $this->runner->run(function () use ($entries): void {
-            foreach ($entries as $entry) {
-                $this->insert($entry);
+        try {
+            return $this->runner->run(function () use ($entries): ?int {
+                $this->connection->insert($this->schema->stateTable(), ['id' => self::COPY_GUARD_ID, 'payload' => '{}']);
+                if ($this->count() > 0) {
+                    return null;
+                }
+                foreach ($entries as $entry) {
+                    $this->insert($entry);
+                }
+
+                return count($entries);
+            });
+        } catch (Throwable $failure) {
+            if (!$failure instanceof UniqueConstraintViolationException) {
+                throw $failure;
             }
-        });
+
+            return null;
+        }
     }
 
     public function count(): int
@@ -89,7 +140,7 @@ final readonly class DoctrineMaintenanceHistoryStorage implements MaintenanceHis
         $data = $entry->toArray();
         $this->connection->insert($this->schema->historyTable(), [
             'action'      => $data['action'],
-            'occurred_at' => $data['occurred_at'],
+            'occurred_at' => self::utc($entry->getOccurredAt()),
             'payload'     => json_encode($data, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
         ]);
     }

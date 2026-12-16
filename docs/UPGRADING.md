@@ -113,6 +113,9 @@ composer update nowo-tech/maintenance-mode-bundle
   (^1.10), create the tables (`doctrine:migrations:diff` with doctrine/orm) and run
   `php bin/console nowo:maintenance-mode:storage:copy-to-database` once (idempotent). The listener then caches the
   state for 5 s (`storage.state_cache.ttl`, 0–5). See [CONFIGURATION.md](CONFIGURATION.md#several-hosts-or-pods).
+- Composer refuses `nowo-tech/transaction-doctrine` below 1.10 and `doctrine/dbal` below 3.8.2 (`conflict`).
+- `storage.doctrine.table_prefix` accepts at most 24 characters, starting with a letter or underscore.
+- Optional `storage.history.max_age_days` (default `null`: keep every entry, as before).
 - `MaintenanceRequestSubscriber` has a new optional last constructor argument `$stateReader`; a host that builds it by
   hand needs no change.
 

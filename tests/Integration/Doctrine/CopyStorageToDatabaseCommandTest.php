@@ -46,7 +46,7 @@ final class CopyStorageToDatabaseCommandTest extends DatabaseTestCase
 
         self::assertSame(Command::SUCCESS, $tester->execute([]));
         self::assertStringContainsString('State: already in the database', $tester->getDisplay());
-        self::assertStringContainsString('History: the database already has entries, nothing copied.', $tester->getDisplay());
+        self::assertStringContainsString('History: already copied, or the database already has entries; nothing copied.', $tester->getDisplay());
         self::assertStringContainsString('Nothing to copy', $tester->getDisplay());
         self::assertFalse($state->load()->isEnabled());
         self::assertSame(2, $history->count());

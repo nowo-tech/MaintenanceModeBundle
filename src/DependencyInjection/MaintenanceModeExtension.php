@@ -260,8 +260,11 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
         $container->getDefinition(FilesystemMaintenanceStateStorage::class)
             ->setArgument('$filePath', $stateFile);
 
+        $maxAgeDays = $storage['history']['max_age_days'] ?? null;
         $container->getDefinition(FilesystemMaintenanceHistoryStorage::class)
-            ->setArgument('$filePath', $historyFile);
+            ->setArgument('$filePath', $historyFile)
+            ->setArgument('$maxAgeDays', is_int($maxAgeDays) ? $maxAgeDays : null)
+            ->setArgument('$clock', new Reference(ClockInterface::class, ContainerBuilder::IGNORE_ON_INVALID_REFERENCE));
 
         $doctrine = ($storage['backend'] ?? Configuration::BACKEND_FILESYSTEM) === Configuration::BACKEND_DOCTRINE;
         if ($doctrine) {
@@ -282,7 +285,7 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
             $container->setAlias(MaintenanceHistoryStorageInterface::class, $doctrine ? DoctrineMaintenanceHistoryStorage::class : FilesystemMaintenanceHistoryStorage::class)->setPublic(false);
         }
 
-        $ttl = self::stateCacheTtl($storage);
+        $ttl = $this->stateCacheTtl($storage);
         if ($ttl > 0) {
             $pool = $storage['state_cache']['pool'] ?? null;
             $container->setDefinition(CachedMaintenanceStateStorage::class, new Definition(CachedMaintenanceStateStorage::class, [
@@ -290,6 +293,7 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
                 new Reference(ClockInterface::class, ContainerBuilder::IGNORE_ON_INVALID_REFERENCE),
                 $ttl,
                 is_string($pool) && $pool !== '' ? new Reference($pool) : null,
+                $this->cacheNamespace($storage, $doctrine, $stateFile),
             ]))
                 ->addTag('kernel.reset', ['method' => 'reset'])
                 ->addTag('kernel.event_listener', ['event' => MaintenanceEnabledEvent::class, 'method' => 'invalidate'])
@@ -299,11 +303,28 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
     }
 
     /**
+     * What the cached state belongs to (hashed into the pool key): a host override, the database tables, or the file.
+     *
+     * @param array<string, mixed> $storage
+     */
+    private function cacheNamespace(array $storage, bool $doctrine, string $stateFile): string
+    {
+        $override = $storage['state_storage'] ?? null;
+        if (is_string($override) && $override !== '') {
+            return 'service:' . $override;
+        }
+
+        return $doctrine
+            ? 'doctrine:' . $storage['doctrine']['connection'] . ':' . $storage['doctrine']['table_prefix']
+            : 'file:' . $stateFile;
+    }
+
+    /**
      * `storage.state_cache.ttl`; null = 5 s with the doctrine backend, 0 (no cache) with filesystem.
      *
      * @param array<string, mixed> $storage
      */
-    private static function stateCacheTtl(array $storage): int
+    private function stateCacheTtl(array $storage): int
     {
         $ttl = $storage['state_cache']['ttl'] ?? null;
         if (is_int($ttl)) {
@@ -329,7 +350,14 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
 
         $container->setDefinition(MaintenanceModeSchema::class, new Definition(MaintenanceModeSchema::class, [(string) $storage['doctrine']['table_prefix']]));
         $container->setDefinition(DoctrineMaintenanceStateStorage::class, new Definition(DoctrineMaintenanceStateStorage::class, [$connection, new Reference(MaintenanceModeSchema::class)]));
-        $container->setDefinition(DoctrineMaintenanceHistoryStorage::class, new Definition(DoctrineMaintenanceHistoryStorage::class, [$connection, new Reference(MaintenanceModeSchema::class)]));
+        $maxAgeDays = $storage['history']['max_age_days'] ?? null;
+        $container->setDefinition(DoctrineMaintenanceHistoryStorage::class, new Definition(DoctrineMaintenanceHistoryStorage::class, [
+            $connection,
+            new Reference(MaintenanceModeSchema::class),
+            null,
+            is_int($maxAgeDays) ? $maxAgeDays : null,
+            new Reference(ClockInterface::class, ContainerBuilder::IGNORE_ON_INVALID_REFERENCE),
+        ]));
 
         if (class_exists(GenerateSchemaEventArgs::class)) {
             $container->setDefinition(MaintenanceModeSchemaListener::class, new Definition(MaintenanceModeSchemaListener::class, [new Reference(MaintenanceModeSchema::class), $connection]))
@@ -511,7 +539,7 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
             ->setArgument('$onStorageError', (string) ($config['storage']['on_error'] ?? MaintenanceRequestSubscriber::ON_ERROR_FAIL_CLOSED))
             ->setArgument('$logger', new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE))
             ->setArgument('$defaultMessage', $config['default_message'])
-            ->setArgument('$stateReader', self::stateCacheTtl($config['storage']) > 0 ? new Reference(CachedMaintenanceStateStorage::class) : null);
+            ->setArgument('$stateReader', $this->stateCacheTtl($config['storage']) > 0 ? new Reference(CachedMaintenanceStateStorage::class) : null);
 
         // Tagged here instead of #[AsEventListener] because the kernel.request priority is configurable
         // (`subscriber_priority`), which an attribute cannot read (documented exception to REQ-SF-003).
