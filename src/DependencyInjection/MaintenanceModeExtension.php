@@ -294,6 +294,9 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
                 $ttl,
                 is_string($pool) && $pool !== '' ? new Reference($pool) : null,
                 $this->cacheNamespace($storage, $doctrine, $stateFile),
+                $doctrine && (!is_string($stateOverride) || $stateOverride === '')
+                    ? new Reference(sprintf('doctrine.dbal.%s_connection', (string) $storage['doctrine']['connection']))
+                    : null,
             ]))
                 ->addTag('kernel.reset', ['method' => 'reset'])
                 ->addTag('kernel.event_listener', ['event' => MaintenanceEnabledEvent::class, 'method' => 'invalidate'])
@@ -357,6 +360,7 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
             null,
             is_int($maxAgeDays) ? $maxAgeDays : null,
             new Reference(ClockInterface::class, ContainerBuilder::IGNORE_ON_INVALID_REFERENCE),
+            new Reference('logger', ContainerBuilder::NULL_ON_INVALID_REFERENCE),
         ]));
 
         if (class_exists(GenerateSchemaEventArgs::class)) {

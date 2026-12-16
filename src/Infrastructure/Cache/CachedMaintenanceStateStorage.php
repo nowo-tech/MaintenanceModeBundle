@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nowo\MaintenanceModeBundle\Infrastructure\Cache;
 
+use Doctrine\DBAL\Connection;
 use Nowo\MaintenanceModeBundle\Model\MaintenanceState;
 use Nowo\MaintenanceModeBundle\Storage\MaintenanceStateStorageInterface;
 use Psr\Cache\CacheItemPoolInterface;
@@ -13,7 +14,9 @@ use Symfony\Contracts\Service\ResetInterface;
 use Throwable;
 
 use function hash;
+use function implode;
 use function is_array;
+use function is_scalar;
 
 /**
  * State read of the maintenance request listener (since 1.19.0, `storage.state_cache`): the state is read from the
@@ -57,6 +60,9 @@ final class CachedMaintenanceStateStorage implements MaintenanceStateStorageInte
      * @param ClockInterface|null $clock system clock when null (a host without a clock service)
      * @param string $namespace what identifies the storage (connection + table prefix, or the state file): two storages
      *                          sharing one pool never read each other's state
+     * @param Connection|null $connection the Doctrine backend's connection: its database identity (driver, host, port,
+     *                                    database or file; never the credentials) is hashed into the key too, so two
+     *                                    apps with the same connection name and prefix on different databases differ
      */
     public function __construct(
         private readonly MaintenanceStateStorageInterface $inner,
@@ -64,9 +70,34 @@ final class CachedMaintenanceStateStorage implements MaintenanceStateStorageInte
         private readonly int $ttl = self::MAX_TTL,
         private readonly ?CacheItemPoolInterface $pool = null,
         string $namespace = '',
+        ?Connection $connection = null,
     ) {
         $this->clock = $clock ?? new NativeClock();
-        $this->key   = $namespace === '' ? self::CACHE_KEY : self::CACHE_KEY . '.' . hash('xxh128', $namespace);
+        if ($connection instanceof Connection) {
+            $namespace .= '|' . self::databaseIdentity($connection->getParams());
+        }
+        $this->key = $namespace === '' ? self::CACHE_KEY : self::CACHE_KEY . '.' . hash('xxh128', $namespace);
+    }
+
+    /**
+     * Driver, host, port, database name, file or socket of the connection parameters (the primary of a primary /
+     * replica connection). Never the user or the password.
+     *
+     * @param array<array-key, mixed> $params
+     */
+    public static function databaseIdentity(array $params): string
+    {
+        if (isset($params['primary']) && is_array($params['primary'])) {
+            $params = $params['primary'] + $params;
+        }
+
+        $parts = [];
+        foreach (['driver', 'driverClass', 'host', 'port', 'dbname', 'path', 'unix_socket', 'memory'] as $name) {
+            $value   = $params[$name] ?? null;
+            $parts[] = is_scalar($value) ? (string) $value : '';
+        }
+
+        return implode('|', $parts);
     }
 
     public function cacheKey(): string

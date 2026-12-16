@@ -284,6 +284,7 @@ final class MaintenanceModeExtensionIntegrationTest extends TestCase
         self::assertSame(5, $cache->getArgument(2), 'The doctrine backend caches the state for 5 s by default.');
         self::assertSame('cache.redis', (string) $cache->getArgument(3));
         self::assertSame('doctrine:maintenance:app_', $cache->getArgument(4), 'The pool key is namespaced by the tables.');
+        self::assertSame('doctrine.dbal.maintenance_connection', (string) $cache->getArgument(5), 'and by the database identity.');
         self::assertCount(3, $cache->getTag('kernel.event_listener'));
         self::assertSame(CachedMaintenanceStateStorage::class, (string) $container->getDefinition(MaintenanceRequestSubscriber::class)->getArgument('$stateReader'));
     }
@@ -320,6 +321,7 @@ final class MaintenanceModeExtensionIntegrationTest extends TestCase
         self::assertSame(90, $container->getDefinition(FilesystemMaintenanceHistoryStorage::class)->getArgument('$maxAgeDays'));
         self::assertSame(90, $container->getDefinition(DoctrineMaintenanceHistoryStorage::class)->getArgument(3));
         self::assertSame('service:app.state', $container->getDefinition(CachedMaintenanceStateStorage::class)->getArgument(4));
+        self::assertNull($container->getDefinition(CachedMaintenanceStateStorage::class)->getArgument(5));
     }
 
     /**

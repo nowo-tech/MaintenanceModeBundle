@@ -327,8 +327,10 @@ Behaviour across pods:
   all kept.
 - Run `nowo:maintenance-mode:tick` on one pod.
 - History entries carry the actor id (with `SecurityTokenActorResolver`, the user identifier: personal data). Set
-  `storage.history.max_age_days` to delete older entries on each new one (both backends), and include the history in
-  your records of processing.
+  `storage.history.max_age_days` to delete older entries after each new one (both backends), and include the history
+  in your records of processing. With `doctrine` the prune runs after the entry committed, as a separate best-effort
+  step (deleting by id the rows found by the `occurred_at` index): concurrent entries from several pods all commit, and
+  a prune that times out is logged and done by the next entry.
 
 ## Standard Symfony host
 

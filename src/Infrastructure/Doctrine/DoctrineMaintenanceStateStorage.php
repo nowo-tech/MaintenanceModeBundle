@@ -92,12 +92,15 @@ final readonly class DoctrineMaintenanceStateStorage implements MaintenanceState
             PlatformUpsert::execute($this->connection, $this->schema->stateTable(), ['id' => self::ROW_ID], ['payload' => $payload]);
         };
 
+        // Read before the first run: after a failure the driver may already have ended the caller's transaction.
+        $inCallerTransaction = $this->connection->isTransactionActive();
+
         try {
             $this->runner->run($operation);
         } catch (TransientStorageFailure $failure) {
             // Two first saves racing on MySQL / MariaDB can deadlock on the key gap: the server rolled this one back
             // and it is safe to replay once, unless it ran inside a caller's transaction (that one is lost too).
-            if (!$this->isDeadlock($failure) || $this->connection->isTransactionActive()) {
+            if ($inCallerTransaction || !$this->isDeadlock($failure)) {
                 throw $failure;
             }
 

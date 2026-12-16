@@ -66,7 +66,16 @@ final readonly class MaintenanceModeSchema
             $table->addColumn('occurred_at', Types::STRING, ['length' => 32]);
             $table->addColumn('payload', Types::TEXT);
             $table->setPrimaryKey(['id']);
+            $table->addIndex(['occurred_at'], $this->historyOccurredAtIndex());
         }
+    }
+
+    /**
+     * Index of the history retention (prune by `occurred_at`); at most 52 characters with the longest prefix.
+     */
+    public function historyOccurredAtIndex(): string
+    {
+        return $this->tablePrefix . 'maintenance_mode_hist_at_idx';
     }
 
     /**

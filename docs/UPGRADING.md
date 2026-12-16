@@ -116,6 +116,7 @@ composer update nowo-tech/maintenance-mode-bundle
 - Composer refuses `nowo-tech/transaction-doctrine` below 1.10 and `doctrine/dbal` below 3.8.2 (`conflict`).
 - `storage.doctrine.table_prefix` accepts at most 24 characters, starting with a letter or underscore.
 - Optional `storage.history.max_age_days` (default `null`: keep every entry, as before).
+- Several apps sharing one cache pool for `storage.state_cache.pool`: give each a distinct `framework.cache.prefix_seed`.
 - `MaintenanceRequestSubscriber` has a new optional last constructor argument `$stateReader`; a host that builds it by
   hand needs no change.
 

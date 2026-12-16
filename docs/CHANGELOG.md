@@ -65,14 +65,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `storage.state_cache.ttl` (0–5 s; 5 by default with the doctrine backend, 0 with files) and `storage.state_cache.pool`:
   the request listener reuses the state it read for at most `ttl` seconds, so maintenance enabled on one pod reaches
   every worker within that time (at once with a shared pool); the worker that handled the write serves it at once.
-  The pool key is namespaced by the storage; a failed read is cached for 1 s (still fail closed); without a clock
+  The pool key is namespaced by the storage (connection name, table prefix and database identity, or state file); a failed read is cached for 1 s (still fail closed); without a clock
   service the system clock is used. Holds in FrankenPHP worker mode without the services resetter.
 - The Doctrine state save is one upsert statement (`ON CONFLICT` / `ON DUPLICATE KEY UPDATE`), so two first saves
   racing never abort a transaction on PostgreSQL; a MySQL / MariaDB deadlock between them is replayed once.
 - `nowo:maintenance-mode:storage:copy-to-database [--create-tables]`: idempotent copy of the state and history files
   into the database; safe when several pods run it at once (the state is never overwritten, the history import is
   guarded by a row of the state table and runs once).
-- `storage.history.max_age_days`: history retention, older entries deleted on each new one (file and doctrine).
+- `storage.history.max_age_days`: history retention, older entries deleted after each new one (file and doctrine). With
+  doctrine the prune is a separate best-effort step after the entry committed (by id, through the new
+  `maintenance_mode_hist_at_idx` index on `occurred_at`); a failed prune is logged and never fails the entry.
 - composer `conflict`: `nowo-tech/transaction-doctrine` <1.10, `doctrine/dbal` <3.8.2.
 - CI: a "Databases" job runs the Doctrine backend tests on MySQL 8.4 (DBAL 3 and 4), MariaDB 11.4 and PostgreSQL 16.
 

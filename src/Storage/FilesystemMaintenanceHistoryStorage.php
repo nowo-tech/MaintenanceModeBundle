@@ -19,7 +19,6 @@ use function explode;
 use function fclose;
 use function fflush;
 use function file_exists;
-use function file_get_contents;
 use function file_put_contents;
 use function flock;
 use function fopen;
@@ -40,6 +39,7 @@ use const FILE_APPEND;
 use const JSON_THROW_ON_ERROR;
 use const JSON_UNESCAPED_SLASHES;
 use const LOCK_EX;
+use const LOCK_SH;
 use const LOCK_UN;
 
 /**
@@ -95,7 +95,7 @@ final class FilesystemMaintenanceHistoryStorage implements MaintenanceHistorySto
             return [];
         }
 
-        $raw = file_get_contents($this->filePath);
+        $raw = $this->readShared();
         if ($raw === false || $raw === '') {
             return [];
         }
@@ -163,6 +163,28 @@ final class FilesystemMaintenanceHistoryStorage implements MaintenanceHistorySto
             rewind($handle);
             fwrite($handle, $kept);
             fflush($handle);
+        } finally {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+        }
+    }
+
+    /**
+     * Reads the file under a shared lock, so a retention rewrite (exclusive lock) is never seen half-written.
+     */
+    private function readShared(): string|false
+    {
+        $handle = @fopen($this->filePath, 'r');
+        if ($handle === false) {
+            // @codeCoverageIgnoreStart
+            return false;
+            // @codeCoverageIgnoreEnd
+        }
+
+        try {
+            flock($handle, LOCK_SH);
+
+            return stream_get_contents($handle);
         } finally {
             flock($handle, LOCK_UN);
             fclose($handle);

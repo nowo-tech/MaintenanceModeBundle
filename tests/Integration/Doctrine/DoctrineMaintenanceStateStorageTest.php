@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Nowo\MaintenanceModeBundle\Tests\Integration\Doctrine;
 
 use DateTimeImmutable;
+use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Driver\Exception as DriverException;
 use Doctrine\DBAL\Exception\DeadlockException;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Exception;
 use Nowo\MaintenanceModeBundle\Infrastructure\Doctrine\DoctrineMaintenanceHistoryStorage;
@@ -18,8 +20,14 @@ use Nowo\TransactionContract\TransactionRunnerInterface;
 use Nowo\TransactionContract\TransientStorageFailure;
 use PHPUnit\Framework\Attributes\Group;
 use RuntimeException;
+use Symfony\Component\Process\Process;
 
 use function array_shift;
+use function dirname;
+use function trim;
+use function usleep;
+
+use const PHP_BINARY;
 
 #[Group('databases')]
 final class DoctrineMaintenanceStateStorageTest extends DatabaseTestCase
@@ -78,31 +86,45 @@ final class DoctrineMaintenanceStateStorageTest extends DatabaseTestCase
     }
 
     /**
-     * ZLK-L-1: pod B saved the first state while pod A's transaction was open. A's save meets the key and leaves its
-     * transaction usable (PostgreSQL aborts a transaction on a failed INSERT: 25P02).
+     * ZLK-L-1 / ZLK-v-L-1: pod B's first INSERT is still uncommitted while pod A saves (A, in its own process, blocks on
+     * B's key). Once B commits, A's upsert ends as an update, with no error. On PostgreSQL the save before 1.19.0 (UPDATE,
+     * INSERT, then UPDATE again on the unique violation, in one transaction) fails here: the unique violation aborts
+     * the transaction (25P02), which is why the scenario matters.
      */
-    public function testFirstSaveInsideAnOpenTransactionMeetsAnotherPodsRow(): void
+    public function testFirstSaveMeetsAnotherPodsUncommittedRow(): void
     {
-        $other = TestDatabase::connect(TestDatabase::params($this->baseDir . '/maintenance.sqlite'));
-        $podA  = new DoctrineMaintenanceStateStorage($this->connection);
-
-        $this->connection->beginTransaction();
-        self::assertFalse($podA->load()->isEnabled());
         if ($this->connection->getDatabasePlatform() instanceof SQLitePlatform) {
-            // SQLite has one writer: pod B's row is there before A writes.
-            $this->connection->rollBack();
-            (new DoctrineMaintenanceStateStorage($other))->save((new MaintenanceState())->withMessage('B'));
-            $this->connection->beginTransaction();
-        } else {
-            (new DoctrineMaintenanceStateStorage($other))->save((new MaintenanceState())->withMessage('B'));
+            self::markTestSkipped('SQLite has one writer: no two first saves in flight.');
         }
 
-        $podA->save((new MaintenanceState())->withEnabled(true)->withMessage('A'));
-        self::assertSame(1, (int) $this->connection->fetchOne('SELECT COUNT(*) FROM ' . MaintenanceModeSchema::STATE_TABLE), 'The transaction is still usable.');
-        $this->connection->commit();
+        self::assertSame('saved', $this->raceAgainstUncommittedRow('upsert'), 'A\'s save succeeds.');
+        self::assertSame('A', (new DoctrineMaintenanceStateStorage($this->connection))->load()->getMessage(), 'A ended as an update over B.');
 
-        self::assertSame('A', (new DoctrineMaintenanceStateStorage($other))->load()->getMessage());
-        $other->close();
+        if ($this->connection->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+            $this->connection->executeStatement('DELETE FROM ' . MaintenanceModeSchema::STATE_TABLE);
+            self::assertStringContainsString('25P02', $this->raceAgainstUncommittedRow('legacy'), 'The pre-1.19.0 save fails on PostgreSQL.');
+        }
+    }
+
+    /**
+     * @return string pod A's outcome: "saved" or "failed: …"
+     */
+    private function raceAgainstUncommittedRow(string $mode): string
+    {
+        $podB = TestDatabase::connect(TestDatabase::params(''));
+        $podB->beginTransaction();
+        $podB->insert(MaintenanceModeSchema::STATE_TABLE, ['id' => DoctrineMaintenanceStateStorage::ROW_ID, 'payload' => '{"message":"B"}']);
+
+        $podA = new Process([PHP_BINARY, dirname(__DIR__, 2) . '/Support/save_state_child.php', $mode]);
+        $podA->setTimeout(60);
+        $podA->start();
+        usleep(1_500_000); // A reaches B's key and waits.
+        self::assertTrue($podA->isRunning(), 'A waits for B.');
+        $podB->commit();
+        $podB->close();
+        $podA->wait();
+
+        return trim($podA->getOutput() . $podA->getErrorOutput());
     }
 
     public function testSaveIfAbsentNeverOverwrites(): void
@@ -139,6 +161,39 @@ final class DoctrineMaintenanceStateStorageTest extends DatabaseTestCase
 
         self::assertSame(2, $runner->runs);
         self::assertTrue($storage->load()->isEnabled());
+    }
+
+    /**
+     * ZLK-v-L-4: the failure already ended the caller's transaction; the decision uses what was true before the run.
+     */
+    public function testADeadlockThatEndedTheCallersTransactionIsNotReplayed(): void
+    {
+        $connection = $this->connection;
+        $runner     = new class($connection, $this->deadlock()) implements TransactionRunnerInterface {
+            public int $runs = 0;
+
+            public function __construct(private readonly Connection $connection, private readonly TransientStorageFailure $failure)
+            {
+            }
+
+            public function run(callable $operation): mixed
+            {
+                ++$this->runs;
+                $this->connection->rollBack();
+
+                throw $this->failure;
+            }
+        };
+        $storage = new DoctrineMaintenanceStateStorage($connection, new MaintenanceModeSchema(), $runner);
+
+        $connection->beginTransaction();
+        try {
+            $storage->save(new MaintenanceState());
+            self::fail('No replay.');
+        } catch (TransientStorageFailure) {
+            self::assertSame(1, $runner->runs);
+            self::assertFalse($connection->isTransactionActive());
+        }
     }
 
     public function testOtherFailuresAndDeadlocksInsideACallersTransactionAreNotReplayed(): void

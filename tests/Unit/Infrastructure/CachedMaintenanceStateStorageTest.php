@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nowo\MaintenanceModeBundle\Tests\Unit\Infrastructure;
 
+use Doctrine\DBAL\DriverManager;
 use Nowo\MaintenanceModeBundle\Infrastructure\Cache\CachedMaintenanceStateStorage;
 use Nowo\MaintenanceModeBundle\Model\MaintenanceState;
 use Nowo\MaintenanceModeBundle\Storage\MaintenanceStateStorageInterface;
@@ -88,6 +89,23 @@ final class CachedMaintenanceStateStorageTest extends TestCase
         self::assertNotSame($first->cacheKey(), $second->cacheKey());
         self::assertStringStartsWith(CachedMaintenanceStateStorage::CACHE_KEY . '.', $first->cacheKey());
         self::assertSame(CachedMaintenanceStateStorage::CACHE_KEY, (new CachedMaintenanceStateStorage($this->inner()))->cacheKey());
+    }
+
+    /**
+     * ZLK-v-L-3: same connection name and prefix, different databases: different keys; credentials never matter.
+     */
+    public function testTheDatabaseIdentityIsHashedIntoTheKey(): void
+    {
+        $key = fn (array $params): string => (new CachedMaintenanceStateStorage($this->inner(), null, 5, new ArrayAdapter(), 'doctrine:default:', DriverManager::getConnection($params)))->cacheKey();
+
+        $app1 = ['driver' => 'pdo_sqlite', 'path' => '/srv/app1/data.db'];
+        $app2 = ['driver' => 'pdo_sqlite', 'path' => '/srv/app2/data.db'];
+        self::assertNotSame($key($app1), $key($app2));
+        self::assertSame($key($app1), $key($app1 + ['user' => 'other', 'password' => 'other']));
+        self::assertNotSame($key($app1), (new CachedMaintenanceStateStorage($this->inner(), null, 5, new ArrayAdapter(), 'doctrine:default:'))->cacheKey());
+
+        self::assertSame('pdo_pgsql||db1|5432|app|||', CachedMaintenanceStateStorage::databaseIdentity(['driver' => 'pdo_pgsql', 'host' => 'db1', 'port' => 5432, 'dbname' => 'app', 'password' => 'never']));
+        self::assertSame('pdo_mysql||primary|||||', CachedMaintenanceStateStorage::databaseIdentity(['driver' => 'pdo_mysql', 'primary' => ['host' => 'primary', 'password' => 'never'], 'replica' => [['host' => 'replica']]]));
     }
 
     public function testAFailedReadIsRethrownForOneSecondWithoutReadingAgain(): void
