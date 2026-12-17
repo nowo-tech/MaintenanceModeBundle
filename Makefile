@@ -7,7 +7,7 @@ COMPOSE_BIN := $(shell docker compose version >/dev/null 2>&1 && echo "docker co
 COMPOSE     := $(COMPOSE_BIN) -f $(COMPOSE_FILE)
 SERVICE_PHP := php
 
-.PHONY: help up down down-dev build shell install ensure-up test test-coverage coverage-php-percent cs-check cs-fix qa clean release-check release-check-demos demo-smoke composer-sync rector rector-dry phpstan igor update validate assets setup-hooks check-no-cursor-coauthor strip-cursor-coauthor-from-history validate-translations coverage-check check-twig-extra check-open-prs check-no-raw-html-form check-spec-inventory test-e2e demo-screenshots
+.PHONY: help up down down-dev build shell install ensure-up test test-coverage test-with-db test-coverage-with-db coverage-php-percent cs-check cs-fix qa clean release-check release-check-demos demo-smoke composer-sync rector rector-dry phpstan igor update validate assets setup-hooks check-no-cursor-coauthor strip-cursor-coauthor-from-history validate-translations coverage-check check-twig-extra check-open-prs check-no-raw-html-form check-spec-inventory ensure-up-db test-e2e demo-screenshots
 
 help:
 	@echo "Maintenance Mode Bundle - Development Commands"
@@ -24,6 +24,8 @@ help:
 	@echo "  assets        No-op (no frontend in this bundle)"
 	@echo "  test          Run PHPUnit tests (starts container if needed)"
 	@echo "  test-coverage Run tests with code coverage (starts container if needed)"
+	@echo "  test-with-db  Doctrine backend suite (group databases) on the MySQL and PostgreSQL services (REQ-TEST-005)"
+	@echo "  test-coverage-with-db  Same suite with text coverage (REQ-TEST-005)"
 	@echo "  coverage-check Fail if PHP Lines coverage is under 100%"
 	@echo "  cs-check      Check code style"
 	@echo "  cs-fix        Fix code style"
@@ -63,7 +65,7 @@ up:
 	@echo "✅ Container ready!"
 
 down:
-	$(COMPOSE) down
+	$(COMPOSE) --profile db down
 
 down-dev:
 	$(COMPOSE) down --remove-orphans
@@ -88,6 +90,22 @@ ensure-up:
 
 test: ensure-up
 	$(COMPOSE) exec $(SERVICE_PHP) composer test
+
+# REQ-TEST-005: the Doctrine backend suite (group `databases`) against the mysql and postgres services of the root
+# docker-compose.yml (profile `db`); MAINTENANCE_MODE_TEST_DATABASE_URL selects the server, skipped tests fail the target.
+DB_MYSQL_URL := mysql://root@mysql:3306/maintenance_mode?serverVersion=8.4.0&charset=utf8mb4
+DB_PGSQL_URL := postgresql://postgres@postgres:5432/maintenance_mode?serverVersion=16&charset=utf8
+
+ensure-up-db: ensure-up
+	$(COMPOSE) --profile db up -d --wait mysql postgres
+
+test-with-db: ensure-up-db
+	$(COMPOSE) exec -T -e 'MAINTENANCE_MODE_TEST_DATABASE_URL=$(DB_MYSQL_URL)' $(SERVICE_PHP) vendor/bin/phpunit --no-coverage --fail-on-skipped --group databases
+	$(COMPOSE) exec -T -e 'MAINTENANCE_MODE_TEST_DATABASE_URL=$(DB_PGSQL_URL)' $(SERVICE_PHP) vendor/bin/phpunit --no-coverage --fail-on-skipped --group databases
+
+test-coverage-with-db: ensure-up-db
+	$(COMPOSE) exec -T -e 'MAINTENANCE_MODE_TEST_DATABASE_URL=$(DB_MYSQL_URL)' $(SERVICE_PHP) vendor/bin/phpunit --fail-on-skipped --group databases --coverage-text
+	$(COMPOSE) exec -T -e 'MAINTENANCE_MODE_TEST_DATABASE_URL=$(DB_PGSQL_URL)' $(SERVICE_PHP) vendor/bin/phpunit --fail-on-skipped --group databases --coverage-text
 
 test-coverage: ensure-up
 	$(COMPOSE) exec $(SERVICE_PHP) composer test-coverage | tee coverage-php.txt

@@ -113,6 +113,7 @@ make -C demo/symfony8 demo-screenshots   # refreshes docs/images/demo/*.webp
 make up
 make install
 make test
+make test-with-db   # Doctrine backend on MySQL + PostgreSQL (REQ-TEST-005)
 make cs-check
 make phpstan
 make igor
