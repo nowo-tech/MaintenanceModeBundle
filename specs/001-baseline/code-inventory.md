@@ -2,7 +2,7 @@
 
 **Baseline spec**: [`spec.md`](spec.md)  
 **Package**: `nowo-tech/maintenance-mode-bundle`  
-**Last audited**: 2026-11-01 (v1.15.0)
+**Last audited**: 2026-12-17 (v1.19.0)
 
 This is a 100% inventory of production files under `src/`: PHP, YAML configuration,
 Twig views, and translations. Every file maps to one or more baseline `FR-*`
@@ -23,7 +23,8 @@ requirements.
 | YAML configuration | 3 |
 | Twig views | 17 |
 | Translations | 7 |
-| **Total production files under `src/`** | **79/79** |
+| Doctrine storage backend, state cache and copy command (`Infrastructure/`) | 7 |
+| **Total production files under `src/`** | **86/86** |
 
 ## Bundle, dependency injection, and subscriber
 
@@ -51,7 +52,7 @@ requirements.
 
 | Path | Responsibility | Spec FR-* IDs |
 | --- | --- | --- |
-| `Controller/MaintenancePanelController.php` | Provides panel status, mutations, scheduling, history, login/logout via Symfony Forms + CSRF. | FR-08, FR-09 |
+| `Controller/MaintenancePanelController.php` | Provides panel status, mutations, scheduling, history, login/logout via Symfony Forms + CSRF. | FR-08, FR-09, FR-31 |
 | `Controller/MaintenancePreviewController.php` | Renders the configured public page for development preview without enabling maintenance. | FR-14 |
 
 ## Forms
@@ -159,9 +160,21 @@ requirements.
 | `Resources/translations/NowoMaintenanceModeBundle.nl.yaml` | Dutch bundle and example-page messages. | FR-02, FR-08, FR-18 |
 | `Resources/translations/NowoMaintenanceModeBundle.pt.yaml` | Portuguese bundle and example-page messages. | FR-02, FR-08, FR-18 |
 
+## Doctrine storage backend, state cache and copy command
+
+| Path | Responsibility | Spec FR-* IDs |
+| --- | --- | --- |
+| `Infrastructure/Doctrine/DoctrineMaintenanceStateStorage.php` | State storage on one DBAL row (`maintenance_mode_state`, id `default`) shared by every host and pod; writes through the transaction-doctrine runner. | FR-06, FR-07, FR-29 |
+| `Infrastructure/Doctrine/DoctrineMaintenanceHistoryStorage.php` | History storage on the `maintenance_mode_history` table: one INSERT per entry, newest first, best-effort prune by `max_age_days`. | FR-06, FR-07, FR-29 |
+| `Infrastructure/Doctrine/MaintenanceModeSchema.php` | Table definitions of the backend, with the configured `table_prefix`. | FR-29 |
+| `Infrastructure/Doctrine/MaintenanceModeSchemaListener.php` | ORM `postGenerateSchema` listener so migrations create the tables and never propose to drop them (only with doctrine/orm). | FR-29 |
+| `Infrastructure/Doctrine/PlatformUpsert.php` | Single-statement insert-or-update per platform (PostgreSQL/SQLite `ON CONFLICT`, MySQL/MariaDB `ON DUPLICATE KEY`, savepoint fallback). | FR-29 |
+| `Infrastructure/Cache/CachedMaintenanceStateStorage.php` | State read cache of the request listener (`storage.state_cache`, at most 5 s, PSR-6 pool or per-worker memo; `save()` invalidates). | FR-30 |
+| `Infrastructure/Console/CopyStorageToDatabaseCommand.php` | `nowo:maintenance-mode:storage:copy-to-database`: idempotent one-off copy of the state and history files into the tables. | FR-29 |
+
 ## Audit command
 
 ```bash
 find src -type f | wc -l
-# Expected: 79
+# Expected: 86
 ```

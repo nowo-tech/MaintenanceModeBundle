@@ -1,7 +1,7 @@
 # Maintenance Mode Bundle — Baseline product specification
 
 **Package**: `nowo-tech/maintenance-mode-bundle`  
-**Last audited**: 2026-11-01 (v1.15.0)
+**Last audited**: 2026-12-17 (v1.19.0)
 **Inventory**: [`code-inventory.md`](code-inventory.md)
 
 ## Overview
@@ -40,6 +40,9 @@ Maintenance Mode Bundle puts a Symfony application into **maintenance mode** (HT
 | FR-26 | `MaintenanceManagerInterface::applySchedule()` and `nowo:maintenance-mode:tick` materialise a scheduled window that started or ended (history + `MaintenanceEnabledEvent` / `MaintenanceDisabledEvent`, actor `schedule`) without changing the effective state; a started window keeps its bounds, the tick skips when the state changed before its save, and clearing / moving a window it started ends it. `disable()` clears a past start. |
 | FR-27 | Panel writes record the actor from `Security\ActorResolverInterface` (`security.actor_resolver`; default `panel`, opt-in `SecurityTokenActorResolver`; every actor normalised to 1-128 printable characters); the access checker receives the token user (null when anonymous or without SecurityBundle). |
 | FR-28 | A throwing state storage never turns every request into a 500: the request listener logs the error and applies `storage.on_error` (`fail_closed` default with `default_message`, `fail_open`, `rethrow`), logging at most once a minute. |
+| FR-29 | `storage.backend: doctrine` (since 1.19.0) keeps state and history in the `maintenance_mode_state` / `maintenance_mode_history` tables through Doctrine DBAL, shared by every host and pod; options `storage.doctrine.connection` and `storage.doctrine.table_prefix`; the files stay the default. Writes run in the transaction-doctrine runner (state save is one upsert, history append one INSERT; the host's entity manager is never touched); with doctrine/orm the tables appear in `doctrine:migrations:diff`; `nowo:maintenance-mode:storage:copy-to-database` copies the files once, idempotently. |
+| FR-30 | `storage.state_cache.ttl` (0-5 s; 5 with the doctrine backend, 0 with files) and `storage.state_cache.pool` let the request listener reuse the state it read for at most `ttl` seconds, so maintenance enabled on one pod reaches every worker within that time; `save()` invalidates, a failed read is cached for 1 s and still fails closed (FR-28); no request data is memoised (FR-19). |
+| FR-31 | `POST /message` (`nowo_maintenance_mode_panel_message`, since 1.18.0) changes the public message while maintenance stays on: same CSRF token and access check as enable, re-reads the state right before the write and changes only the message, logs a `message` history entry; while maintenance is off it flashes a warning and writes nothing. |
 
 ## User scenarios
 
@@ -86,7 +89,7 @@ Maintenance Mode Bundle puts a Symfony application into **maintenance mode** (HT
 | SC-01 | PHPUnit covers all PHP under `src/` (interfaces excluded where not executable). |
 | SC-02 | PHPStan level 8 passes with `nowo-tech/phpstan-frankenphp` rulesets. |
 | SC-03 | Demo FrankenPHP apps boot and smoke-test panel + 503 behaviour. |
-| SC-04 | `code-inventory.md` maps 100% of production files under `src/` (67/67, audited 2026-11-01) to one or more `FR-*` IDs; enforced by `make check-spec-inventory` in `release-check`. |
+| SC-04 | `code-inventory.md` maps 100% of production files under `src/` (86/86, audited 2026-12-17) to one or more `FR-*` IDs; enforced by `make check-spec-inventory` in `release-check`. |
 | SC-05 | Worker scenario B regression tests pass (`WorkerModeNoKernelResetTest`). |
 
 ## Validation
@@ -116,3 +119,6 @@ make test-coverage
 - FR-26: `tests/Unit/Service/MaintenanceManagerApplyScheduleTest.php`, `tests/Unit/Command/TickCommandTest.php`
 - FR-27: `tests/Unit/Security/ActorResolverTest.php`, `tests/Unit/Controller/MaintenancePanelControllerTest.php`
 - FR-28: `tests/Unit/EventSubscriber/MaintenanceRequestSubscriberTest.php`
+- FR-29: `tests/Integration/Doctrine/DoctrineMaintenanceStateStorageTest.php`, `tests/Integration/Doctrine/DoctrineMaintenanceHistoryStorageTest.php`, `tests/Integration/SharedStorage/MaintenanceSharedStorageTest.php`, `tests/Unit/Infrastructure/Doctrine/PlatformUpsertTest.php`, `tests/Unit/Infrastructure/MaintenanceModeSchemaListenerTest.php`
+- FR-30: `tests/Unit/Infrastructure/CachedMaintenanceStateStorageTest.php`
+- FR-31: `tests/Unit/Controller/MaintenancePanelControllerTest.php`

@@ -5,9 +5,11 @@ RUN apk add --no-cache \
     git \
     unzip \
     bash \
-    libzip-dev
+    libzip-dev \
+    postgresql-dev
 
-RUN docker-php-ext-install -j$(nproc) zip
+# REQ-TEST-005: pdo_mysql / pdo_pgsql for the real-server suite (make test-with-db).
+RUN docker-php-ext-install -j$(nproc) zip pdo_mysql pdo_pgsql
 
 # PCOV for code coverage
 RUN apk add --no-cache $PHPIZE_DEPS \
