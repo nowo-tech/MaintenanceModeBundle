@@ -92,7 +92,7 @@ Maintenance Mode Bundle puts a Symfony application into **maintenance mode** (HT
 ## Assumptions
 
 - With filesystem storage, every instance that must see the state reads the same files; several hosts use the Doctrine backend.
-- When the panel is enabled, the host application protects it with SecurityBundle or the password gate, unless unauthenticated access is allowed on purpose.
+- When the panel is enabled and `security.allow_unauthenticated` is false (the default), the host application installs SecurityBundle and grants access through `security.access_roles` (or a custom `access_checker`). The password gate is an additional check, not a replacement.
 
 ## Success criteria
 
