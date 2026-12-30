@@ -139,6 +139,7 @@ make release-check
 
 - [PSR evaluation (REQ-CS-007)](docs/PSR.md)
 - [Demo (FrankenPHP)](docs/DEMO-FRANKENPHP.md)
+- [Transactions and concurrency (REQ-RUNTIME-003)](docs/CONCURRENCY.md)
 - [FrankenPHP worker audit (`reset_kernel false`)](docs/FRANKENPHP-WORKER-AUDIT.md)
 - [Maintenance page examples](docs/MAINTENANCE-PAGE-EXAMPLES.md)
 - [GitHub Actions CI requirements](docs/GITHUB_CI.md)
