@@ -99,6 +99,42 @@ deprecated (kept for 1.x host templates, not read by the bundle pages).
 
 Profiles (`default_profile` / `profiles`) are **not** used: maintenance state is global (REQ-CFG-001 N/A).
 
+## Runtime settings (REQ-RUNTIME-004)
+
+**No setting of this bundle can come from the database.** The maintenance page has to work exactly when the database does
+not, so every value below comes from the configuration or `.env`. What an administrator
+changes at runtime (on or off, message, schedule) is not a setting but the maintenance state, changed from the panel or
+the commands.
+
+| Key | Type | Default | Secret | Env-only | Why env-only |
+| --- | --- | --- | --- | --- | --- |
+| `enabled`, `subscriber_priority` | bool / int | `true` / `31` | no | yes | compile-time wiring: the request listener and its position |
+| `default_message` | string | the English fallback text | no | yes | text of the page when the state cannot be read |
+| `status_code`, `retry_after` | int (400–599) / int (≥ 0, s) | `503` / `3600` | no | yes | answer of the page; needed when the database is down |
+| `preview.enabled`, `.path` | bool\|null / string | `null` (= `kernel.debug`) / `/_maintenance_preview` | no | yes | compile-time wiring: whether the route exists, and where |
+| `page.countdown`, `.csp_nonce_attribute` | bool / string | `false` / `csp_nonce` | no | yes | content of the page; needed when the database is down |
+| `page.illustration.src`, `.webp`, `.alt`, `.width`, `.height` | string\|null / string\|null / string / int\|null / int\|null | `null` / `null` / `''` / `null` / `null` | no | yes | content of the page; needed when the database is down |
+| `templates.page` | string | `@NowoMaintenanceModeBundle/maintenance/page.html.twig` | no | yes | compile-time wiring: template of the page |
+| `web_ui.enabled`, `.path_prefix` | bool / string | `true` / `/_maintenance` | no | yes | compile-time wiring: whether the panel routes exist, and where |
+| `web_ui.layout_template`, `.templates`, `.form_theme`, `.show_preview_link` | string\|null / map / string\|null / bool | `null` / `{}` / `null` / `false` | no | yes | compile-time wiring: templates and links of the panel |
+| `web_ui.history_limit`, `.history_per_page` | int (≥ 1) | `100` / `25` | no | yes | size limits of the history page |
+| `exclusions.paths`, `.path_prefixes`, `.routes`, `.patterns`, `.ips` | list | `[]` | no | yes | **security control**: who reaches the application during maintenance |
+| `security.access_roles`, `.allow_unauthenticated` | list / bool | `['ROLE_ADMIN']` / `false` | no | yes | **security control**: who may use the panel |
+| `security.access_checker`, `.access_gate`, `.actor_resolver` | string\|null | `null` | no | yes | compile-time wiring: service ids |
+| `security.password_protection` | bool | `true` | no | yes | **security control**: whether the panel asks for its password |
+| `security.password_hash` | string\|null | `null` | **yes** | yes | **security control**: hash of the panel password |
+| `security.login_max_attempts`, `.login_lockout_seconds` | int (≥ 0) / int (≥ 1, s) | `5` / `900` | no | yes | **security control**: limit of failed logins |
+| `security.bypass_token` | string\|null | `null` | **yes** | yes | **security control**: opens the site during maintenance; also the key of the bypass cookie |
+| `security.bypass_query_parameter`, `.bypass_cookie_name`, `.bypass_set_cookie` | string / string / bool | `maintenance_bypass` / `nowo_maintenance_bypass` / `true` | no | yes | **security control**: how the bypass travels |
+| `storage.backend`, `.state_storage`, `.history_storage` | enum / string\|null / string\|null | `filesystem` / `null` / `null` | no | yes | compile-time wiring: which storage exists |
+| `storage.state_file`, `.history_file` | string | `%kernel.project_dir%/var/maintenance/state.json` / `…/history.jsonl` | no | yes | where the state is; needed to read it |
+| `storage.doctrine.connection`, `.table_prefix` | string | `default` / `''` | no | yes | compile-time wiring: connection and tables |
+| `storage.history.max_age_days` | int\|null (≥ 1, days) | `null` (keep all) | no | yes | retention of the history, applied while an entry is written; with the `filesystem` backend that also happens when the database is down |
+| `storage.state_cache.ttl`, `.pool` | int\|null (0–5, s) / string\|null | `null` (`5` with `doctrine`, `0` with `filesystem`) / `null` | no | yes | time limit and wiring of the cached state |
+| `storage.on_error` | enum | `fail_closed` | no | yes | **security control**: what happens when the state cannot be read |
+
+The keys of [Deprecated keys](#deprecated-keys-110-removed-in-20) are env-only too: they are compile-time aliases.
+
 ## FormKit profile (REQ-TWIG-005)
 
 The panel forms are Symfony Form Types built with FormKit (`#[FormKitConfig('maintenance_mode')]`), rendered with
