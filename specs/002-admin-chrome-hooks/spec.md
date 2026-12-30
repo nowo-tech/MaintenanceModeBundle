@@ -3,7 +3,7 @@
 **Package**: `nowo-tech/maintenance-mode-bundle`  
 **Target release**: 1.7.0 (minor, backwards compatible)  
 **Status**: Implemented  
-**Origin**: symfony-beacon spec 134 FR-010 (kit upstream improvements)  
+**Origin**: host application spec 134 FR-010 (kit upstream improvements)  
 **Baseline**: [`../001-baseline/spec.md`](../001-baseline/spec.md) (FR-20)
 
 ## Overview
@@ -68,4 +68,4 @@ Default output must stay **byte-identical** to 1.6.1, except the logout bug fix 
 | SC-02 | Render tests cover every class-map key family, each flag, each partial path and block overrides on all four templates. |
 | SC-03 | Configuration and DI tests cover defaults, overrides, `null` → `''`, unknown-key rejection and the Twig extension argument. |
 | SC-04 | PHPUnit lines coverage stays at 100%; PHPStan, CS Fixer, Rector, twig-cs-fixer and translation parity are green. |
-| SC-05 | `docs/USAGE.md` ("Customising the admin chrome") includes a per-fork verdict for symfony-beacon. |
+| SC-05 | `docs/USAGE.md` ("Customising the admin chrome") includes a per-fork verdict for the host application. |
