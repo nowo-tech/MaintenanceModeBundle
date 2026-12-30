@@ -20,6 +20,7 @@
 - [Using it from a DDD / hexagonal application](#using-it-from-a-ddd--hexagonal-application)
   - [Keep the domain free of the bundle](#keep-the-domain-free-of-the-bundle)
   - [Adapter sketch](#adapter-sketch)
+  - [Custom storage: transactions and concurrency](#custom-storage-transactions-and-concurrency)
   - [Known limitations](#known-limitations)
 - [Twig overrides](#twig-overrides)
 
