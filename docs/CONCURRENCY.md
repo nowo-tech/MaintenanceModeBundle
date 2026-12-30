@@ -16,7 +16,9 @@ Checked against the code of 1.19.0.
 
 - The state is one record (a file, or one database row). Each change loads it, modifies it and replaces it. There is no
   version check and no lock around the three steps: **the last write wins**.
-- Each storage write is complete or absent: readers never see half a state.
+- A state write is complete or absent: readers never see half a state. With the filesystem backend and
+  `storage.history.max_age_days`, the history file is rewritten in place: a process killed during the rewrite can lose
+  entries.
 - The state and its history entry are two separate writes, not one transaction.
 - The bundle does not answer 409. A write that loses a race is replaced, not refused.
 
