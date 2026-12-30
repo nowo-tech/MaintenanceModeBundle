@@ -43,6 +43,7 @@ use Nowo\MaintenanceModeBundle\Twig\MaintenanceExtension as TwigMaintenanceExten
 use Nowo\MaintenanceModeBundle\Twig\PanelChrome;
 use Nowo\TransactionDoctrine\DoctrineTransactionRunner;
 use Psr\Clock\ClockInterface;
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Config\FileLocator;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -174,6 +175,8 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
         $configuration = new Configuration();
         $config        = $this->processConfiguration($configuration, $configs);
 
+        self::assertLiterals($config);
+
         $container->setParameter('nowo.maintenance_mode.enabled', $config['enabled']);
         $container->setParameter('nowo.maintenance_mode.default_message', $config['default_message']);
         $container->setParameter('nowo.maintenance_mode.status_code', $config['status_code']);
@@ -214,7 +217,7 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
 
         if (
             $panelEnabled
-            && !$config['security']['allow_unauthenticated']
+            && $config['security']['allow_unauthenticated'] !== true
             && !$this->isSecurityBundleAvailable($container)
         ) {
             throw new LogicException('NowoMaintenanceModeBundle panel requires symfony/security-bundle when security.allow_unauthenticated is false.');
@@ -233,6 +236,28 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
         $this->configurePanel($container, $config, $pathPrefix, $pageTemplates);
         $this->configurePreview($container, $config);
         $this->configureTwigExtension($container, $config);
+    }
+
+    /**
+     * Refuses an environment variable in the access options that the build reads: it is a placeholder string here, so its
+     * value is not known. With UiKit registered, prepend() has already refused it.
+     *
+     * @param array<string, mixed> $config processed configuration
+     */
+    private static function assertLiterals(array $config): void
+    {
+        $security = $config['security'];
+        foreach ([
+            ['security.allow_unauthenticated', is_bool($security['allow_unauthenticated']), 'literal true or false', 'bool'],
+            ['security.password_protection', is_bool($security['password_protection']), 'literal true or false', 'bool'],
+            ['web_ui.enabled', is_bool($config['web_ui']['enabled']), 'literal true or false', 'bool'],
+            ['security.login_max_attempts', is_int($security['login_max_attempts']), 'literal number', 'int'],
+            ['security.login_lockout_seconds', is_int($security['login_lockout_seconds']), 'literal number', 'int'],
+        ] as [$path, $literal, $expected, $type]) {
+            if (!$literal) {
+                throw new InvalidConfigurationException(sprintf('"%s.%s" must be a %s (or a %%parameter%% that holds one): it is read while the container is built, so an environment variable such as "%%env(%s:NAME)%%" cannot change it. To set it per environment, use when@<env> or config/packages/<env>/.', Configuration::ALIAS, $path, $expected, $type));
+            }
+        }
     }
 
     public function getAlias(): string
@@ -434,8 +459,8 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
         $container->getDefinition(PasswordMaintenanceAccessGate::class)
             ->setArgument('$passwordHash', is_string($hash) ? $hash : null)
             ->setArgument('$enabled', (bool) ($security['password_protection'] ?? true))
-            ->setArgument('$maxAttempts', (int) ($security['login_max_attempts'] ?? 5))
-            ->setArgument('$lockoutSeconds', (int) ($security['login_lockout_seconds'] ?? 900))
+            ->setArgument('$maxAttempts', $security['login_max_attempts'] ?? 5)
+            ->setArgument('$lockoutSeconds', $security['login_lockout_seconds'] ?? 900)
             ->setArgument('$cache', new Reference('cache.app', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE))
             ->setArgument('$clock', new Reference(ClockInterface::class, ContainerBuilder::IGNORE_ON_INVALID_REFERENCE))
             ->setArgument('$logger', new Reference('logger', ContainerBuilder::IGNORE_ON_INVALID_REFERENCE));
@@ -455,7 +480,7 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
             return;
         }
 
-        if ((bool) ($security['allow_unauthenticated'] ?? false)) {
+        if (($security['allow_unauthenticated'] ?? false) === true) {
             $accessCheckerId = 'nowo_maintenance_mode.access_checker.allow_all';
             $container->setDefinition($accessCheckerId, new Definition(AllowAllMaintenanceModeAccessChecker::class));
         } else {
@@ -591,7 +616,7 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
             ->setArgument('$view', new Reference(PanelView::class))
             ->setArgument('$csrfTokenManager', new Reference(CsrfTokenManagerInterface::class, ContainerBuilder::IGNORE_ON_INVALID_REFERENCE))
             ->setArgument('$accessChecker', new Reference(MaintenanceModeAccessCheckerInterface::class))
-            ->setArgument('$allowUnauthenticated', (bool) $config['security']['allow_unauthenticated'])
+            ->setArgument('$allowUnauthenticated', $config['security']['allow_unauthenticated'] === true)
             ->setArgument('$historyLimit', (int) $config['web_ui']['history_limit'])
             ->setArgument('$historyPerPage', (int) $config['web_ui']['history_per_page'])
             ->setArgument('$actorResolver', new Reference(MaintenanceActorResolverInterface::class))

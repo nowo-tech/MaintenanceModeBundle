@@ -16,7 +16,7 @@ Root alias: `nowo_maintenance_mode`.
 | `page.illustration.src` / `webp` / `alt` / `width` / `height` | `null` / `null` / `''` / `null` / `null` | *1.12*: image above the badge (asset path or URL; `webp` offered first; `alt` is a translation key or text) |
 | `web_ui.show_preview_link` | `false` | *1.12*: link to the public page preview (`preview.path`) under the panel status |
 | `web_ui.form_theme` | `null` | *1.12*: form theme of the panel section forms, e.g. `@NowoUiKit/form/nowo_ui_layout.html.twig` |
-| `web_ui.enabled` | `true` | Register the admin panel (panel, history, password login). *Since 1.10* also replaces `panel.enabled` |
+| `web_ui.enabled` | `true` | Register the admin panel (panel, history, password login). *Since 1.10* also replaces `panel.enabled`. Literal value only: `%env(...)%` is refused |
 | `web_ui.path_prefix` | `/_maintenance` | Panel URL prefix (auto-excluded, segment-aware: `/_maintenance` and `/_maintenance/…`, not `/_maintenance-public`) |
 | `web_ui.layout_template` | `null` | Layout the panel scaffolds extend instead of `nowo_ui_kit.layouts.admin` (null = UiKit layout). Must render the UiKit canonical blocks; a 1.x layout that renders `body` is wrapped in a deprecated bridge. The password login always uses `nowo_ui_kit.layouts.guest` |
 | `web_ui.templates.<page>` | `{}` | Per-page template override: `index`, `history`, `login` (see [TEMPLATES.md](TEMPLATES.md)). Unknown pages are rejected |
@@ -25,11 +25,11 @@ Root alias: `nowo_maintenance_mode`.
 | `templates.page` | `@NowoMaintenanceModeBundle/maintenance/page.html.twig` | Public 503 / preview page (UiKit guest layout + theme tokens; samples in [MAINTENANCE-PAGE-EXAMPLES.md](MAINTENANCE-PAGE-EXAMPLES.md)) |
 | `security.access_roles` | `[ROLE_ADMIN]` | REQ-UI-002: at least one role grants panel access when `allow_unauthenticated` is false |
 | `security.access_checker` | `null` | Optional service id implementing `MaintenanceModeAccessCheckerInterface` |
-| `security.allow_unauthenticated` | `false` | DEV/DEMO only: skip Symfony role check (password gate may still apply). Requires SecurityBundle when `false` and panel is enabled |
-| `security.password_protection` | `true` | When `true` and a hash is set, the panel shows login. Set to `false` to disable the login section entirely (trusted networks only). **Additional** to role check |
+| `security.allow_unauthenticated` | `false` | DEV/DEMO only: skip Symfony role check (password gate may still apply). Requires SecurityBundle when `false` and panel is enabled. Literal value only: `%env(...)%` is refused |
+| `security.password_protection` | `true` | When `true` and a hash is set, the panel shows login. Set to `false` to disable the login section entirely (trusted networks only). **Additional** to role check. Literal value only: `%env(...)%` is refused |
 | `security.password_hash` | `null` | `password_hash()` (bcrypt/argon2id). Prefer env var; generate with `bin/console nowo:maintenance-mode:hash-password` |
-| `security.login_max_attempts` | `5` | Failed panel password attempts allowed per session and per client IP (cache `cache.app`) within `login_lockout_seconds`; then the login answers 429 without checking the password. `0` = unlimited |
-| `security.login_lockout_seconds` | `900` | Window (seconds) used to count failed panel password attempts |
+| `security.login_max_attempts` | `5` | Failed panel password attempts allowed per session and per client IP (cache `cache.app`) within `login_lockout_seconds`; then the login answers 429 without checking the password. `0` = unlimited. Literal value only: `%env(...)%` is refused |
+| `security.login_lockout_seconds` | `900` | Window (seconds) used to count failed panel password attempts. Literal value only: `%env(...)%` is refused |
 | `security.bypass_token` | `null` | Shared secret for soft QA bypass (`?maintenance_bypass=TOKEN` + optional cookie). The cookie stores an HMAC derived from the token, never the token itself; rotating the token invalidates existing cookies |
 | `security.bypass_query_parameter` | `maintenance_bypass` | Query parameter name for the soft bypass |
 | `security.bypass_cookie_name` | `nowo_maintenance_bypass` | Cookie set after a successful query bypass |

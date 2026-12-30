@@ -99,6 +99,15 @@
 
 ## Unreleased
 
+From **1.19.0**. No configuration or storage change. Nothing to do when NowoUiKitBundle is registered: an environment variable
+in the options of this bundle already stopped the build there.
+
+**Without NowoUiKitBundle**, `security.allow_unauthenticated`, `security.password_protection`, `security.login_max_attempts`,
+`security.login_lockout_seconds` or `web_ui.enabled` as an environment variable now stops the build too, with
+`"nowo_maintenance_mode.security.allow_unauthenticated" must be a literal true or false` (or the name of the option). Until now
+the switches counted as `true` and the numbers as `0`, whatever the variable said: with `allow_unauthenticated`, the panel did
+not ask for a role. Write the value, in `when@<env>` or `config/packages/<env>/` if you need it per environment.
+
 ## To 1.19.0
 
 From **1.18.3**:
