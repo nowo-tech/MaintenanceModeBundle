@@ -2,7 +2,8 @@
 
 **Package**: `nowo-tech/maintenance-mode-bundle`  
 **Last audited**: 2026-12-17 (v1.19.0)
-**Inventory**: [`code-inventory.md`](code-inventory.md)
+**Inventory**: [`code-inventory.md`](code-inventory.md)  
+**Integrator specification**: [`docs/SPEC-DRIVEN-DEVELOPMENT.md`](../../docs/SPEC-DRIVEN-DEVELOPMENT.md) (integrator docs: [installation](../../docs/INSTALLATION.md), [configuration](../../docs/CONFIGURATION.md), [usage](../../docs/USAGE.md))
 
 ## Overview
 
@@ -46,31 +47,31 @@ Maintenance Mode Bundle puts a Symfony application into **maintenance mode** (HT
 
 ## User scenarios
 
-### US-01 — Visitor during maintenance
+### US-01 — Visitor during maintenance (P1)
 
 **Given** maintenance is effectively enabled  
 **When** a visitor requests a non-excluded route  
 **Then** they receive HTTP 503 with the maintenance page.
 
-### US-02 — Health check excluded
+### US-02 — Health check excluded (P1)
 
 **Given** `/health` is in `exclusions.paths`  
 **When** maintenance is enabled  
 **Then** `/health` returns the normal application response.
 
-### US-03 — Panel operator
+### US-03 — Panel operator (P2)
 
 **Given** the panel is enabled and the operator is authorized  
 **When** they POST enable/disable/schedule  
 **Then** state persists and history records the action.
 
-### US-04 — Scheduled window
+### US-04 — Scheduled window (P2)
 
 **Given** a scheduled enable/disable window covering “now”  
 **When** `enabled` is false in storage  
 **Then** visitors still receive 503 until the window ends.
 
-### US-05 — Custom storage / gate
+### US-05 — Custom storage / gate (P3)
 
 **Given** custom `state_storage`, `history_storage`, or `access_gate` service IDs  
 **When** the container boots  
@@ -81,6 +82,17 @@ Maintenance Mode Bundle puts a Symfony application into **maintenance mode** (HT
 - Multi-tenant maintenance profiles.
 - Shipping FrankenPHP as a runtime dependency.
 - Mandatory Symfony SecurityBundle integration.
+
+## Key entities
+
+- **`MaintenanceState`**: the current switch, public message and schedule.
+- **`MaintenanceHistoryEntry`**: one appended record of a change.
+- **State and history storage**: filesystem by default, Doctrine DBAL, or the services of the host application.
+
+## Assumptions
+
+- With filesystem storage, every instance that must see the state reads the same files; several hosts use the Doctrine backend.
+- When the panel is enabled and `security.allow_unauthenticated` is false (the default), the host application installs SecurityBundle and grants access through `security.access_roles` (or a custom `access_checker`). The password gate is an additional check, not a replacement.
 
 ## Success criteria
 
