@@ -255,7 +255,7 @@ final class MaintenanceModeExtension extends Extension implements PrependExtensi
             ['security.login_lockout_seconds', is_int($security['login_lockout_seconds']), 'literal number', 'int'],
         ] as [$path, $literal, $expected, $type]) {
             if (!$literal) {
-                throw new InvalidConfigurationException(sprintf('"%s.%s" must be a %s (or a %%parameter%% that holds one): it is read while the container is built, so an environment variable such as "%%env(%s:NAME)%%" cannot change it. To set it per environment, use when@<env> or config/packages/<env>/.', Configuration::ALIAS, $path, $expected, $type));
+                throw new InvalidConfigurationException(sprintf('"%s.%s" must be a %s (or, without NowoUiKitBundle, a %%parameter%% that holds one): it is read while the container is built, so an environment variable such as "%%env(%s:NAME)%%" cannot change it. To set it per environment, use when@<env> or config/packages/<env>/.', Configuration::ALIAS, $path, $expected, $type));
             }
         }
     }

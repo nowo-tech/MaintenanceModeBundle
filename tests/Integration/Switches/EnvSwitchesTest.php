@@ -72,6 +72,26 @@ final class EnvSwitchesTest extends TestCase
     }
 
     /**
+     * UiKit's defaults read the configuration before parameters are resolved: only the value itself works there.
+     */
+    public function testAParameterThatHoldsALiteralIsRefusedWithUiKit(): void
+    {
+        $config = ['security' => ['allow_unauthenticated' => '%app.literal%']];
+        self::assertInstanceOf(ConfigurableMaintenanceModeAccessChecker::class, $this->container($config, false, ['app.literal' => false])->get(MaintenanceModeAccessCheckerInterface::class));
+        (new Filesystem())->remove(SwitchesKernel::root());
+
+        $this->expectException(InvalidConfigurationException::class);
+        $this->container($config, true, ['app.literal' => false]);
+    }
+
+    public function testTheMessageOffersAParameterOnlyWhereItWorks(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        $this->expectExceptionMessage('(or, without NowoUiKitBundle, a %parameter% that holds one)');
+        $this->container(['security' => ['allow_unauthenticated' => self::SWITCH]], false, []);
+    }
+
+    /**
      * @param class-string $checker
      */
     #[TestWith([true, AllowAllMaintenanceModeAccessChecker::class])]

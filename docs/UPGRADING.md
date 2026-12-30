@@ -100,7 +100,8 @@
 ## Unreleased
 
 From **1.19.0**. No configuration or storage change. Nothing to do when NowoUiKitBundle is registered: an environment variable
-in the options of this bundle already stopped the build there.
+in the options of this bundle already stopped the build there. With NowoUiKitBundle a `%parameter%` in these options is refused
+too, as before, also when it holds a literal: write the value itself.
 
 **Without NowoUiKitBundle**, `security.allow_unauthenticated`, `security.password_protection`, `security.login_max_attempts`,
 `security.login_lockout_seconds` or `web_ui.enabled` as an environment variable now stops the build too, with
