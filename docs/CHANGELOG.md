@@ -57,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`security.allow_unauthenticated`, `security.password_protection`, `security.login_max_attempts`,
+  `security.login_lockout_seconds` and `web_ui.enabled` take a literal value**, also when NowoUiKitBundle is not registered:
+  with an environment variable the build stops with a message that names the option. A literal works as before, and so does a
+  `%parameter%` that holds one when NowoUiKitBundle is not registered. See [UPGRADING](UPGRADING.md#unreleased).
+
 ## [1.19.0] - 2026-12-16
 
 ### Added
