@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 1.19.1](#to-1191)
 - [To 1.19.0](#to-1190)
 - [To 1.18.3](#to-1183)
 - [To 1.18.2](#to-1182)
@@ -98,6 +99,14 @@
   - [After upgrading](#after-upgrading-1)
 
 ## Unreleased
+
+## To 1.19.1
+
+From **1.19.0**:
+
+```bash
+composer update nowo-tech/maintenance-mode-bundle
+```
 
 From **1.19.0**. No configuration or storage change. Nothing to do when NowoUiKitBundle is registered: an environment variable
 in the options of this bundle already stopped the build there. With NowoUiKitBundle a `%parameter%` in these options is refused
